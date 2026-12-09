@@ -18,9 +18,6 @@ all-features = true
 unmaintained = "all"
 yanked = "deny"
 ignore = [
-    # Fixed in 5.1.0, which spake2 0.4 (the pairing code's exchange) does not take: it asks
-    # for ^4, and so does prostir-proto's own dev-dependency.
-    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 turns its AVX-512 backend on in any build by a nightly rustc (x86_64 only, picked at run time by the CPU); every build of ours is by the pinned stable Rust (rust-toolchain.toml, release.yml); goes away with the move off spake2 0.4 (modernity audit 3.3)" },
     # Unmaintained: no vulnerability, only nobody to fix one.
     { id = "RUSTSEC-2026-0370", reason = "zvariant 5 unmaintained, merged into zbus 6; comes with zbus 5 (also ksni and accesskit_unix); goes with the move to zbus 6 (modernity audit 3.2)" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 unmaintained, merged into zbus 6; comes with zbus 5; goes with the move to zbus 6" },
@@ -67,6 +64,14 @@ exceptions = [
 # copies of an encryption crate), but the graph has many for now: shown, not failed.
 multiple-versions = "warn"
 highlight = "all"
+# The older generation of the RustCrypto crates and the curve under SPAKE2, which
+# spake2 0.4 brought next to the current one: a second copy of the encryption code.
+# What brings one back has to be moved to the current generation, or this list
+# changed on purpose.
+deny = [
+    { crate = "digest:<0.11", reason = "the older RustCrypto generation (digest 0.10, with its sha2 0.10, hmac 0.12, hkdf 0.12, crypto-common 0.1 and block-buffer 0.10) next to the current one" },
+    { crate = "curve25519-dalek:<5", reason = "a second copy of the curve next to curve25519-dalek 5 (snow, spake2)" },
+]
 
 [sources]
 # crates.io only: no other registry, no crate straight from a git repository.

@@ -418,9 +418,10 @@ host is reused for 5 minutes, across attempts and connections, so the code on sc
 does not change while the user types it.
 
 **SPAKE2.** Ed25519 group, *symmetric* mode, identity string `prostir pairing v1`, as
-implemented by the Rust crate `spake2` 0.4 (compatible with `python-spake2`). Each
-side's message is 33 bytes (`0x53` followed by a 32-byte point); the derived key is 32
-bytes. With different codes the keys differ, which shows up in the confirmation step.
+implemented by the Rust crate `spake2` 0.5 (compatible with `python-spake2`, and byte
+for byte with `spake2` 0.4, which Prostir 0.1 uses). Each side's message is 33 bytes
+(`0x53` followed by a 32-byte point); the derived key is 32 bytes. With different codes
+the keys differ, which shows up in the confirmation step.
 
 **Confirmation tags.** Each side proves it holds the same key, bound to this
 connection:

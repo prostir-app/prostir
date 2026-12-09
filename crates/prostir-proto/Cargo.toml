@@ -21,17 +21,20 @@ rekey-often = []
 test-support = []
 
 [dependencies]
-getrandom = "0.3"
-hmac = "0.12"
+getrandom = "0.4"
+hmac = "0.13"
 # ML-KEM-768 for the hybrid handshake (`link::kem`): its formally verified portable
 # code (the module calls it by name), no other parameter set, and without its `rand`
 # feature (the randomness is `getrandom`'s). Its `libcrux-traits` still brings `rand`
 # 0.10 and `rand_core`, which nothing here calls.
 libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem768"] }
 log.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 snow.workspace = true
-spake2 = "0.4"
+# A pre-release, so pinned: a newer one is taken by hand, after the test that pins the
+# bytes of a pairing (`secure::tests::a_pairing_is_the_same_in_every_build`) passes
+# with it. `getrandom` gives `start_symmetric` the system's randomness.
+spake2 = { version = "=0.5.0-pre.0", default-features = false, features = ["getrandom"] }
 
 [dev-dependencies]
 # AES-GCM straight, to check the key changes against the Noise specification apart from
@@ -40,13 +43,10 @@ aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
 # The handshake's key schedule recomputed apart from `snow` (BLAKE2s, the crate `snow`
 # uses, and X25519).
 blake2 = { version = "0.11", default-features = false }
-curve25519-dalek = { version = "4", default-features = false }
+curve25519-dalek = { version = "5", default-features = false }
 # ML-KEM: a second implementation to check `libcrux-ml-kem` against, and SHAKE-128 for
 # the known-answer vectors of C2SP/CCTV.
 ml-kem = { version = "0.3.4", default-features = false }
-# The traits of `spake2`'s randomness, for the test that pins the bytes of a pairing
-# with a fixed seed.
-rand_core = { version = "0.6", default-features = false }
 shake = { version = "0.1", default-features = false }
 
 [lints]

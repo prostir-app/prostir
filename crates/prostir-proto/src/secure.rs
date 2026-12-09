@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit as _, Mac};
 use sha2::Sha256;
 use spake2::{Ed25519Group, Identity as SpakeId, Password, Spake2};
 
@@ -656,28 +656,26 @@ mod tests {
     /// more than its seed (or drew in another way) would fail the test that uses it.
     struct Seeded<'a>(&'a [u8]);
 
-    impl rand_core::RngCore for Seeded<'_> {
-        fn next_u32(&mut self) -> u32 {
-            rand_core::impls::next_u32_via_fill(self)
+    impl spake2::rand_core::TryRng for Seeded<'_> {
+        type Error = std::convert::Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            spake2::rand_core::utils::next_word_via_fill(self)
         }
 
-        fn next_u64(&mut self) -> u64 {
-            rand_core::impls::next_u64_via_fill(self)
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            spake2::rand_core::utils::next_word_via_fill(self)
         }
 
-        fn fill_bytes(&mut self, dest: &mut [u8]) {
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
             let (now, rest) = self.0.split_at(dest.len());
             dest.copy_from_slice(now);
             self.0 = rest;
-        }
-
-        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
-            self.fill_bytes(dest);
             Ok(())
         }
     }
 
-    impl rand_core::CryptoRng for Seeded<'_> {}
+    impl spake2::rand_core::TryCryptoRng for Seeded<'_> {}
 
     /// One side of a pairing whose random scalar comes from `seed` (the library takes
     /// 64 bytes and reduces them modulo the group's order), and its message.
