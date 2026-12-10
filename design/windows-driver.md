@@ -44,6 +44,14 @@ The driver reports up to 16 monitors. `MaxMonitorsSupported` is fixed when the a
 - Later: SignPath Foundation signs the DLL and the catalog, and the installer adds the publisher to TrustedPublisher. The fallback is an OV certificate. No Microsoft attestation: it needs an EV certificate and a Partner Center account, and Microsoft describes it as being for testing.
 - What uninstalling removes: [windows.md](windows.md) and [packaging.md](packaging.md).
 
+### Updates
+A driver update can ship without a new Prostir (#591).
+- The driver has its own versions and releases in prostir-app/windows-drivers. The app's signed update feed lists the app and the driver separately.
+- A driver release names the control interface version it speaks (`IOCTL_VERSION`). The app installs it only if it supports that version, and otherwise waits for the app update that does. An incompatible interface change is a new interface major version and ships together with the app that speaks it.
+- The installer carries the newest driver, so a fresh install needs no download.
+- Updates and the repair button (#681) both go through the same elevated helper.
+- A failed update rolls back to the previous driver package, kept in the driver store.
+
 ### Failures
 - The program crashes: its handle closes, `EvtFileCleanup` removes its monitors; at the next start the program restores the physical modes (`SDC_USE_DATABASE_CURRENT`).
 - The driver host crashes: UMDF restarts it a limited number of times. The program sees its handle fail, waits for the interface to come back (`CM_Register_Notification`) and adds its monitors back one by one; if it does not come back, physical screens only, and the program says why.
