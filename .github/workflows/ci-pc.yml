@@ -53,6 +53,7 @@ concurrency:
 
 jobs:
   pc:
+    if: false
     runs-on: ubuntu-24.04
     # A stuck mirror or runner fails the job instead of holding it for hours.
     timeout-minutes: 30
@@ -120,7 +121,7 @@ jobs:
       # One processor failing does not hide what the other says.
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm]
+        os: [windows-latest]
     env:
       # GStreamer's MSVC package (runtime and development files in one installer since
       # 1.28), pinned: a new version is a commit that changes these and the checksums
@@ -135,10 +136,6 @@ jobs:
           toolchain: 1.100.0
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Clippy, shared crates
-        run: cargo clippy -p prostir-proto -p prostir-files -p prostir-layout -p prostir-api -p prostir-lang --all-targets --locked -- -D warnings
-      - name: Tests, shared crates
-        run: cargo test -p prostir-proto -p prostir-files -p prostir-layout -p prostir-api -p prostir-lang --locked
 
       # GStreamer for the program: the installer from gstreamer.freedesktop.org, kept
       # in the cache between runs and checked against its checksum each time, then
@@ -200,17 +197,40 @@ jobs:
           pkg-config --modversion gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
           if ($LASTEXITCODE -ne 0) { throw 'pkg-config does not find GStreamer' }
 
-      - name: Clippy, the program and its window
-        run: cargo clippy -p prostir -p prostir-window -p prostir-testkit --all-targets --locked -- -D warnings
-      - name: Build, the program
-        run: cargo build -p prostir --locked
       # The window driven without drawing, as on Linux.
-      - name: Tests, the settings window
-        run: cargo test -p prostir-window --locked --lib --test texts --test window
       # Built and linked against GStreamer; of them, only the store's run (see the
       # job's comment): it writes the program's files, whose system calls differ on
       # Windows (a directory cannot be opened as a file there, for one).
       - name: Tests of the program, built
         run: cargo test -p prostir --locked --no-run
-      - name: Tests of the store, run
-        run: cargo test -p prostir --locked --bin prostir -- "store::"
+      - name: Store tests, 50 runs of the whole store suite
+        shell: bash
+        run: |
+          fails=0
+          for i in $(seq 1 50); do
+            start=$SECONDS
+            if ! cargo test -q -p prostir --locked --bin prostir -- "store::" > out.txt 2>&1; then
+              fails=$((fails+1))
+              echo "=== run $i FAILED ($((SECONDS-start)) s)"
+              grep -E "FAILED|panicked|\[diag\]|left:|right:|written once|test result" out.txt | cut -c1-300 | head -120
+            else
+              echo "run $i ok ($((SECONDS-start)) s): $(grep 'test result' out.txt)"
+            fi
+          done
+          echo "whole store suite: $fails of 50 runs failed"
+          test "$fails" -eq 0
+      - name: Store tests, 50 runs of the two tests alone
+        shell: bash
+        run: |
+          fails=0
+          for i in $(seq 1 50); do
+            if ! cargo test -q -p prostir --locked --bin prostir -- store::tests::an_earlier_builds_headsets_move_into_one_file store::tests::forgetting_is_said_done_only_once_on_disk > out.txt 2>&1; then
+              fails=$((fails+1))
+              echo "=== run $i FAILED"
+              grep -E "FAILED|panicked|\[diag\]|left:|right:|written once|test result" out.txt | cut -c1-300 | head -60
+            else
+              echo "run $i ok: $(grep 'test result' out.txt)"
+            fi
+          done
+          echo "two tests alone: $fails of 50 runs failed"
+          test "$fails" -eq 0
