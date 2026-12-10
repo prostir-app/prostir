@@ -203,34 +203,25 @@ jobs:
       # Windows (a directory cannot be opened as a file there, for one).
       - name: Tests of the program, built
         run: cargo test -p prostir --locked --no-run
-      - name: Store tests, 50 runs of the whole store suite
+      - name: Store tests, 50 runs of the whole store suite, four copies at once
         shell: bash
         run: |
+          exe=$(cargo test -q -p prostir --locked --bin prostir --no-run --message-format=json | grep -o '"executable":"[^"]*"' | tail -1 | cut -d'"' -f4 | sed 's#\\\\#/#g')
+          test -f "$exe"
+          echo "binary: $exe"
           fails=0
           for i in $(seq 1 50); do
             start=$SECONDS
-            if ! cargo test -q -p prostir --locked --bin prostir -- "store::" > out.txt 2>&1; then
+            for c in 1 2 3 4; do "$exe" -q "store::" > out-$c.txt 2>&1 & done
+            bad=0
+            for c in 1 2 3 4; do wait -n || bad=$((bad+1)); done
+            if [ "$bad" -ne 0 ]; then
               fails=$((fails+1))
               echo "=== run $i FAILED ($((SECONDS-start)) s)"
-              grep -E "FAILED|panicked|\[diag\]|left:|right:|written once|test result" out.txt | cut -c1-300 | head -120
+              grep -hE "FAILED|panicked|test result" out-*.txt | cut -c1-300 | head -60
             else
-              echo "run $i ok ($((SECONDS-start)) s): $(grep 'test result' out.txt)"
+              echo "run $i ok ($((SECONDS-start)) s): $(grep -h 'test result' out-*.txt | grep -oE 'finished in [0-9.]+s' | tr '\n' ' ')"
             fi
           done
-          echo "whole store suite: $fails of 50 runs failed"
-          test "$fails" -eq 0
-      - name: Store tests, 50 runs of the two tests alone
-        shell: bash
-        run: |
-          fails=0
-          for i in $(seq 1 50); do
-            if ! cargo test -q -p prostir --locked --bin prostir -- store::tests::an_earlier_builds_headsets_move_into_one_file store::tests::forgetting_is_said_done_only_once_on_disk > out.txt 2>&1; then
-              fails=$((fails+1))
-              echo "=== run $i FAILED"
-              grep -E "FAILED|panicked|\[diag\]|left:|right:|written once|test result" out.txt | cut -c1-300 | head -60
-            else
-              echo "run $i ok: $(grep 'test result' out.txt)"
-            fi
-          done
-          echo "two tests alone: $fails of 50 runs failed"
+          echo "store suite, four copies at once: $fails of 50 runs failed"
           test "$fails" -eq 0
