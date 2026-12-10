@@ -2,10 +2,12 @@
 
 Status: agreed on 2026-12-10 (#161), before the driver's code (W6: #162, #163). The rest of Windows (capture, encoding, the installer, signing, CI of the program) is in [windows.md](windows.md).
 
+Once merged, `ARCHITECTURE.md` and `INTERFACE.md` in [prostir-app/windows-drivers](https://github.com/prostir-app/windows-drivers) are the source for how the driver works and for the exact interface; this note keeps the decisions and their reasons.
+
 ## Decided
 
 ### What and where
-- Prostir Display: a user-mode driver (UMDF 2) on IddCx, the indirect display class extension. Device Manager shows it as "Prostir Display"; the crate and the DLL are `prostir-display`.
+- Prostir Display: a user-mode driver (UMDF 2) on IddCx, the indirect display class extension. Device Manager shows it as "Prostir Display"; the crate is `prostir-display` and the DLL `prostir_display.dll` (Cargo puts no hyphen in a library's file name).
 - Its own repository with its own versions, [prostir-app/windows-drivers](https://github.com/prostir-app/windows-drivers) (GPL-3.0). A Cargo workspace: each driver is its own crate under `drivers/` (this one in `drivers/display/`), and `interface/` holds the control interface the drivers share with the program. No second driver is planned now.
 - Windows 11 22H2 and later, x64 and ARM64. ARM64 is the same code built natively; the driver does not run under x64 emulation.
 
@@ -29,8 +31,9 @@ Status: agreed on 2026-12-10 (#161), before the driver's code (W6: #162, #163). 
 
 ### Control interface and versions
 - A device interface GUID, `DeviceIoControl`, `METHOD_BUFFERED` (out-direct for cursor shapes). The INF's SDDL lets in SYSTEM and interactive users only. A handle sees and removes only its own monitors.
+- Session gate: the driver records each handle's session (`WdfRequestGetRequestorProcessId`, then `ProcessIdToSessionId`). It refuses `ADD` unless that session is `WTSGetActiveConsoleSessionId()`, and gives no frames to a handle whose session is away, so another user's desktop never reaches the program even if the program misses the switch.
 - Calls: `VERSION` gives the interface major and minor, the driver version, the IddCx version, the most monitors and feature bits; `ADD {serial, w, h, refresh_mhz, name, flags}` gives `{monitor, adapter_luid, target_id}`; `UPDATE_MODE`; `REMOVE {monitor}`; `SET_RENDER_ADAPTER {luid}`; `WAIT_EVENT` gives `Frame {monitor, slot, number, qpc}`, `Cursor`, `Textures {monitor, generation, names, format, adapter_luid}` or `Gone {monitor, reason}`; `CURSOR_SHAPE {monitor, id}`.
-- Every structure starts with its size, and fields are only appended; a reader takes what it knows and fills the rest with zeros (the protocol's append rule). New calls and flags are added beside the old ones. Another major version means the program says "update the driver" and runs on physical screens only. The interface crate's tests run on Linux CI too.
+- Every structure starts with its size, and fields are only appended; a reader takes what it knows and fills the rest with zeros (the protocol's append rule). New calls and flags are added beside the old ones. `VERSION` takes the app's `{interface_major, interface_minor}`, so each side knows which one is newer and the message says what to update: the driver, or the app. Another major version means the program runs on physical screens only until then. An older installer never downgrades a newer driver. The interface crate's tests run on Linux CI too.
 
 ### Limits
 The driver reports up to 16 monitors. `MaxMonitorsSupported` is fixed when the adapter starts, so raising it later needs a driver update. The program keeps its own limits, as on the other systems: 6, or 10 with "No limits". The real limit is the GPU and the headset's decoder, which the program already handles.
@@ -53,7 +56,7 @@ A driver update can ship without a new Prostir (#591).
 - A failed update rolls back to the previous driver package, kept in the driver store.
 
 ### Failures
-- The program crashes: its handle closes, `EvtFileCleanup` removes its monitors; at the next start the program restores the physical modes (`SDC_USE_DATABASE_CURRENT`).
+- The program crashes: its handle closes, `EvtFileCleanup` removes its monitors (if IddCx swallows `EvtFileCleanup`, the driver forwards `WAIT_EVENT` into a manual queue of its own, and the cancellation of those requests when the handle closes signals the loss); at the next start the program restores the physical modes (`SDC_USE_DATABASE_CURRENT`).
 - The driver host crashes: UMDF restarts it a limited number of times. The program sees its handle fail, waits for the interface to come back (`CM_Register_Notification`) and adds its monitors back one by one; if it does not come back, physical screens only, and the program says why.
 - Sleep, hibernation, Modern Standby: the swap chains are unassigned and the streams pause. On resume the adapter may start again; the driver then makes the monitors of open handles again with the same serial numbers and sends `Textures`.
 - GPU reset or GPU driver update: the device is lost; the driver makes new textures (a new generation, maybe a new LUID), and the program opens them again and restarts the encoder with a keyframe. Forced on purpose with `dxcap -forcetdr`.
@@ -69,6 +72,6 @@ ARM64 (the same code, built natively); HDR (1.10: the FP16 flag and the `2` DDIs
 
 ## Open
 - Whether IddCx loads on a CI runner without a real GPU. Open, decided by measurement: #158.
-- On the owner's PC, with the first driver: whether Windows takes a mode outside the EDID's list through `IddCxMonitorUpdateModes` (if not, remove and add with the same serial number); UMDF's rule for restarting a crashed driver host; whether the monitors come back after sleep and hibernation as above; whether IddCx keeps the driver's own file object callbacks (`EvtFileCleanup`). Open, needs hardware: #470.
-- Whether named textures with a DACL for the user open in the user's process with `OpenSharedResourceByName`; it decides the frame path. Open, needs hardware: #472.
+- On the owner's PC, with the first driver: whether Windows takes a mode outside the EDID's list through `IddCxMonitorUpdateModes` (if not, remove and add with the same serial number); UMDF's rule for restarting a crashed driver host; whether the monitors come back after sleep and hibernation as above; whether IddCx keeps the driver's own file object callbacks (`EvtFileCleanup`). Open, needs hardware: prostir-app/windows-drivers#3.
+- Whether named textures with a DACL for the user open in the user's process with `OpenSharedResourceByName`; it decides the frame path. Open, needs hardware: #472, prostir-app/windows-drivers#4.
 - Whether the driver installs with no prompt on a PC with Smart App Control on. Open, needs hardware: #471.
