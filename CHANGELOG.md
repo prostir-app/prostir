@@ -758,6 +758,12 @@
 - On a pull request of 300 changed lines or more that links no issue, by someone without
   write access, the bot leaves one friendly comment asking to link the issue it fixes.
   Nothing is blocked or labelled, and edits and pushes do not repeat it.
+- The limit of 5 issues for people without write access counts only issues in work: an
+  issue with an open pull request of its holder that says it fixes it and is ready for
+  review (not a draft) stays claimed but no longer counts, so a person whose pull
+  requests wait for review can take more work. Any free issue may be taken, whatever its
+  milestone or column, and the reply for an issue that needs a decision says to ask a
+  maintainer or propose an option there. `CONTRIBUTING.md` and `AGENTS.md` say so.
 - A test of `prostir-proto` fails on any changed byte of what is frozen: the samples of
   the files the apps write (`crates/*/tests/samples/`), the pairing's test vectors, the
   example messages of `PROTOCOL.md` and the pinned handshake values. It names the file
