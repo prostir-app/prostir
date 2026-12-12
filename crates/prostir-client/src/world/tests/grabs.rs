@@ -295,6 +295,35 @@ fn dragging_keeps_the_rules() {
     sim.world.let_go_of(Thing::Display(k(2)), &sim.s, sim.now);
 }
 
+/// However wide both hands pull a monitor, it stops where it looks 90 degrees wide
+/// when flat and 120 degrees when curved: the one limit of `Feel` for its shape, the
+/// same that bounds how far a curved monitor's arc spans.
+#[test]
+fn a_resize_stops_at_the_widest_for_the_shape() {
+    for (curve, most) in [
+        (crate::settings::Curve::Flat, 90.0),
+        (crate::settings::Curve::Gentle, 120.0),
+        (crate::settings::Curve::Strong, 120.0),
+    ] {
+        let mut sim = Sim::new(None);
+        sim.s.curve = curve;
+        sim.connect(PC);
+        sim.list(vec![monitor(1, QHD)]);
+        sim.stream(1, QHD);
+        sim.settled();
+        let head = sim.head.0;
+        sim.world.hold_any(Thing::Display(k(1)), &sim.s).unwrap();
+        sim.world.resize_start(k(1)).unwrap();
+        sim.world.resize(&sim.s, 20.0, head);
+        let p = sim.place(k(1));
+        let edge = |x: f32| p.position + p.rotation * Vec3::new(x, 0.0, 0.0) - head;
+        let seen = edge(-p.width / 2.0).angle_between(edge(p.width / 2.0));
+        let seen = seen.to_degrees();
+        assert!((seen - most).abs() < 0.5, "{curve:?}: {seen} degrees");
+        sim.world.resize_end();
+    }
+}
+
 /// Step 8.3: whatever a hand does to a monitor (anywhere, any size, a few hundred
 /// random drags, the same every run), it stands within the bounds after (or, laid out
 /// outside them by the app, no further out than it was), or where it was if the
@@ -302,11 +331,23 @@ fn dragging_keeps_the_rules() {
 /// them where it stands.
 #[test]
 fn a_hand_keeps_monitors_within_the_bounds() {
+    keeps_within_the_bounds(crate::settings::Curve::Flat, false);
+}
+
+/// As [`a_hand_keeps_monitors_within_the_bounds`], with the monitors curved: the
+/// widest they may look is the curved one, their height keeps the flat one.
+#[test]
+fn a_hand_keeps_curved_monitors_within_the_bounds() {
+    keeps_within_the_bounds(crate::settings::Curve::Gentle, true);
+}
+
+fn keeps_within_the_bounds(curve: crate::settings::Curve, curved: bool) {
     let mut sim = Sim::at_desk();
+    sim.s.curve = curve;
     // The way that carries a row.
     sim.s.drag = Drag::Row;
     let head = sim.head.0;
-    let bounds = layout::Bounds::default();
+    let bounds = layout::Bounds::default().shaped(curved);
     let aspect = 1440.0 / 2560.0;
     let mut rng = crate::test_rng::Rng(11);
     let mut f = move || rng.unit();
@@ -336,7 +377,10 @@ fn a_hand_keeps_monitors_within_the_bounds() {
             // The other hand on it too: wider than the bounds let it be.
             sim.world.resize(&sim.s, 20.0, head);
             let resized = sim.place(id);
-            let loose = bounds.loosened_for(&now, aspect, head);
+            // As far as it stands outside them, or stood when this hand took it.
+            let loose = bounds
+                .loosened_for(&now, aspect, head)
+                .loosened_for(&was, aspect, head);
             assert!(layout::within(&resized, aspect, head, None, &loose));
             assert_eq!(resized.position, now.position, "where it stood");
             sim.world.resize_end();
@@ -674,6 +718,8 @@ fn a_row_takes_the_pcs_displays_no_lower_than_the_bounds() {
             let bounds = layout::Bounds {
                 far_m: f32::INFINITY,
                 angle: std::f32::consts::PI,
+                arc: std::f32::consts::PI,
+                tall: std::f32::consts::PI,
                 ..sim.world.bounds.loosened_for(&was[&k(n)], aspect, eye)
             };
             let p = sim.place(k(n));
