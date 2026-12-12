@@ -78,12 +78,21 @@ const PR_REASONS = {
     'it still needs a decision. Ask a maintainer in the issue to decide, or propose your own option there ' +
     'with a short why; once the label is removed, comment /take on it.',
   parent: 'it is split into sub-issues; refer to one of those instead.',
-  limit:
-    `you already have ${CLAIM_LIMIT} other issues in work in this repository, the limit for new contributors ` +
-    '(an issue is in work until a pull request of yours that says it fixes it is open and ready for review).',
+  // `inWork` is the number of the person's other issues in work.
+  limit: ({ inWork }) =>
+    `you already have ${inWork || CLAIM_LIMIT} other issues in work in this repository, the limit for new ` +
+    'contributors (an issue is in work until a pull request of yours that says it fixes it is open and ready ' +
+    'for review).',
   depends: 'it waits for issues that are still open.',
   failed: 'GitHub did not accept the assignment; a maintainer can assign it by hand.',
 };
+
+// The reason line for one issue a pull request did not claim; a reason may need facts
+// of the entry (the limit says how many issues are in work).
+function prReason(entry) {
+  const reason = PR_REASONS[entry.reason] || PR_REASONS.taken;
+  return typeof reason === 'function' ? reason(entry) : reason;
+}
 
 const texts = {
   // `waitsFor` lists what the issue still waits for, when a maintainer takes it anyway;
@@ -225,11 +234,12 @@ const texts = {
 
   done_in: (pr) => `Done in #${pr}.`,
 
-  // `refused` is a list of { number, reason } from rules.decideTake.
+  // `refused` is a list of { number, reason } from rules.decideTake; for the reason `limit`
+  // also `inWork`, how many issues of the person are in work.
   pr_not_claimed: (login, refused) =>
     `${PR_NOTE_MARKER}\n` +
     `${mention(login)}, this pull request does not claim these issues:\n\n` +
-    refused.map(({ number, reason }) => `- #${number}: ${PR_REASONS[reason] || PR_REASONS.taken}`).join('\n') +
+    refused.map((entry) => `- #${entry.number}: ${prReason(entry)}`).join('\n') +
     `\n\nThey stay where they are on the board, and merging still closes them.`,
 
   pr_no_issue: () =>

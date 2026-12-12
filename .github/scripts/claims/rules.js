@@ -168,6 +168,7 @@ function reviewingPrs(prs, assignees) {
 // Whether `login` has an issue on review: one of the open pull requests `prs` that say
 // they fix it is theirs and ready for review, so not a draft. A pull request by someone
 // else does not take the issue out of work, and a draft is not ready for review yet.
+// The board's In review column (`reviewingPrs`) shows drafts too; the limit does not.
 function isOnReview(prs, login) {
   return prs.some((pr) => !pr.draft && sameLogin(pr.author, login));
 }

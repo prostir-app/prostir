@@ -444,6 +444,25 @@ test('a draft pull request claim keeps the limit of new contributors', async () 
   assert.match(note, /- #3: you already have 5 other issues in work/);
 });
 
+test('a draft marked ready for review claims the issues it was refused for the limit', async () => {
+  const held = [4, 5, 6, 7].map((number) => ({ number, assignees: ['ann'] }));
+  const repo = fakeRepo({ issues: [{ number: 1 }, { number: 2 }, { number: 3 }, ...held] });
+  const body = 'Fixes #1\nFixes #2\nFixes #3';
+  await handlers.onPullRequest(repo.ctx, prEvent('opened', { body, draft: true }));
+  assert.deepEqual([1, 2, 3].map((n) => repo.issue(n).assignees), [['ann'], [], []]);
+  await handlers.onPullRequest(repo.ctx, prEvent('ready_for_review', { body }));
+  assert.deepEqual([1, 2, 3].map((n) => repo.issue(n).assignees), [['ann'], ['ann'], ['ann']]);
+  // The note about the refusal was posted once, when it happened.
+  assert.equal(comments(repo.writes).length, 1);
+});
+
+test('the pull request note names how many issues are in work', async () => {
+  const held = [4, 5, 6, 7, 8, 9, 10].map((number) => ({ number, assignees: ['ann'] }));
+  const repo = fakeRepo({ issues: [{ number: 1 }, ...held] });
+  await handlers.onPullRequest(repo.ctx, prEvent('opened', { body: 'Fixes #1', draft: true }));
+  assert.match(comments(repo.writes)[0], /- #1: you already have 7 other issues in work/);
+});
+
 test('a pull request ready for review claims all its issues: they are on review, not in work', async () => {
   const held = [4, 5, 6, 7].map((number) => ({ number, assignees: ['ann'] }));
   const issues = [{ number: 1 }, { number: 2 }, { number: 3 }, ...held];

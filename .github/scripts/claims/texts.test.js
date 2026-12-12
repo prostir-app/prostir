@@ -14,7 +14,7 @@ const samples = {
   pr_open: texts.pr_open('ann', [30]),
   depends: texts.depends('ann', ['#2', '#3'], 0, ['#3']),
   pr_not_claimed: texts.pr_not_claimed('ann', [
-    { number: 3, reason: 'limit' },
+    { number: 3, reason: 'limit', inWork: 6 },
     { number: 4, reason: 'pr-open' },
   ]),
   pr_no_issue: texts.pr_no_issue(),
@@ -106,8 +106,15 @@ test('the reminder names the plan, what keeps the issue and the day it becomes f
 
 test('the pull request note carries its marker and a reason per issue', () => {
   assert.ok(samples.pr_not_claimed.startsWith(PR_NOTE_MARKER));
-  assert.match(samples.pr_not_claimed, /^- #3: you already have 5 other issues in work in this repository/m);
+  assert.match(samples.pr_not_claimed, /^- #3: you already have 6 other issues in work in this repository/m);
   assert.match(samples.pr_not_claimed, /^- #4: another pull request/m);
+});
+
+test('the pull request note names the real number of issues in work', () => {
+  assert.match(texts.pr_not_claimed('ann', [{ number: 3, reason: 'limit', inWork: 5 }]), /^- #3: you already have 5 other issues in work/m);
+  assert.match(texts.pr_not_claimed('ann', [{ number: 3, reason: 'limit', inWork: 8 }]), /^- #3: you already have 8 other issues in work/m);
+  // Reasons that need no facts are plain.
+  assert.match(texts.pr_not_claimed('ann', [{ number: 3, reason: 'taken', inWork: 0 }]), /^- #3: someone else is working on it\.$/m);
 });
 
 test('the limit counts issues in work, and the replies say which those are', () => {

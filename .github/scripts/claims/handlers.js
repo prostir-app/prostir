@@ -366,8 +366,11 @@ async function remindToLinkIssue(ctx, pr, event) {
   await api.comment(pr.number, texts.pr_no_issue());
 }
 
-// A pull request was opened, edited, reopened or closed. Its code is never checked out
-// or run: only its body is read, as text.
+// A pull request was opened, edited, reopened, marked ready for review or closed. Its
+// code is never checked out or run: only its body is read, as text. Marking a draft ready
+// takes its issues out of the count of issues in work, so it tries to claim again what it
+// was refused for the limit; turning one back into a draft needs no event, since the count
+// is made when an issue is taken, and the board shows drafts In review as well.
 async function onPullRequest(ctx, payload) {
   const { api, log } = ctx;
   const pr = payload.pull_request;
@@ -422,7 +425,7 @@ async function onPullRequest(ctx, payload) {
         if (result.ok) claimedNow.push(number);
         else refused.push({ number, reason: result.lostTo ? 'taken' : 'failed' });
       } else if (decision.action === 'refuse') {
-        refused.push({ number, reason: decision.reason });
+        refused.push({ number, reason: decision.reason, inWork: decision.others ? decision.others.length : 0 });
       }
     }
     if (refused.length > 0) await noteNotClaimed(ctx, pr.number, event.author, refused);
