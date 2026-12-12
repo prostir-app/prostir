@@ -260,9 +260,15 @@ The way of working that keeps this project reliable. Follow it even for small ch
 6. **Test what you touch while working; run everything once at the end.** Before handing
    over: `cargo fmt --check`, every clippy invocation from CI, all tests of the touched crates
    and `cargo e2e` when the PC side changed.
-7. **Independent review.** Each branch gets one review by someone (or an agent) who did not
-   write it, reading the diff, not the author's summary. Fix what it finds; review again only
-   after serious fixes.
+7. **Independent review.** Each branch gets one review by someone, or an agent or session,
+   that did not write it, reading the diff, not the author's summary. Fix what it finds; review again only
+   after serious fixes. An agent that wrote the code rereading it in the same session is not
+   an independent review: it shares the author's assumptions and misses the same things.
+   Use a separate agent or a new session with no memory of the work (in Claude Code, a
+   fresh subagent, not a fork of the current session). Give it only the issue and the
+   branch to check out, not your summary or what you think is wrong, and let it only read. Its findings go back to the author to fix. The pull request's "AI
+   tools" says who reviewed and how ("a separate agent read the diff against the issue");
+   if there was no independent review, it says so.
 8. **CI is green only when every job is green.** Linux, Windows x64, Windows ARM64 and the
    headset build. Do not call a change done after the first job passes.
 9. **Platform results can differ.** Layout maths goes through `prostir_layout::m` (libm) and
@@ -314,7 +320,8 @@ fill "AI tools" or "What I am unsure about" with generic text. Keep the whole de
 under about 350 words: what a reviewer needs before reading the diff, not the story of
 the work (no logs, no step-by-step arithmetic, no "the reviewer should check" lists).
 "AI tools" names the tool and how each part was checked (tests, a check that a test fails
-without the fix, an independent review); who asked for the change does not belong there.
+without the fix, an independent review and who did it, as in "How to work", 7); who asked
+for the change does not belong there.
 
 ```markdown
 Fixes #<issue number>
@@ -329,7 +336,8 @@ The problem, and why this is the way to solve it. What was tried or ruled out.
 The exact commands run and what was tried by hand. Say what was not run.
 
 ## AI tools
-Which tool wrote or changed which parts, and how the author checked each of them.
+Which tool wrote or changed which parts, how the author checked each, and who reviewed it
+("How to work", 7).
 
 ## What I am unsure about
 Guesses, unchecked parts, questions for the reviewer.
