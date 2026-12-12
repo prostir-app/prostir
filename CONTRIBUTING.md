@@ -47,7 +47,10 @@ GitHub fills the description from `.github/pull_request_template.md` with these 
 - **What changed:** what a reader of the diff will see, in a few sentences.
 - **Why:** the problem, and why this is the way to solve it. What you tried or ruled out.
 - **How it was tested:** the commands you ran, and what you did by hand (app, fake headset, a real headset).
-- **AI tools:** which tool, which parts, and how you checked them. "None" if none.
+- **AI tools:** which tool, which parts, and how you checked them. "None" if none. If an
+  agent wrote the code, say whether a separate agent or session reviewed it: the same
+  agent rereading its own work does not count as an independent review (AGENTS.md, "How
+  to work", 7).
 - **What I am unsure about:** parts you did not fully check, guesses, questions for the reviewer. "Nothing" only if true.
 
 Start it with "Fixes #<issue number>".
