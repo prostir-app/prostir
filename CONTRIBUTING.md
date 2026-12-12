@@ -181,7 +181,14 @@ shows on its issue's card as linked.
    builds skip keeps the revision. A line added to a saved file's format (settings, layout, profiles,
    keyboard, screens) is added to the sample in that crate's `tests/samples/0.2.0/`.
    Needs an agreed design note first.
-9. **CI must be green, and a maintainer must review.** Which workflows run depends on
+9. **Keep the documents true.** [ARCHITECTURE.md](ARCHITECTURE.md), `design/`,
+   [PROTOCOL.md](PROTOCOL.md), [LOCAL-API.md](LOCAL-API.md) and the README describe how
+   things are now. If your change makes one of them wrong, or you find out something it
+   lists as open (on real hardware, for example), fix the text in the same pull request.
+   Writing down a fact needs nobody's leave; changing a decision (the wire format or
+   meaning of a message, security, what a design leaves in or out) is agreed in the issue
+   first.
+10. **CI must be green, and a maintainer must review.** Which workflows run depends on
    the files you changed (each lists its paths). Every job that runs must pass: look at
    all of them, not the first. Answer review comments in the thread and push fixes to the
    same branch.
