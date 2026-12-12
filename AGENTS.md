@@ -296,16 +296,18 @@ The way of working that keeps this project reliable. Follow it even for small ch
     issue here, claim it: check that nobody holds it (no assignee, no open pull request
     that says it fixes it), then comment `/take <time>` on it, on a line of its own, as
     the person you work for, with the time the person expects to need (`/take 2w`); if
-    they gave none, ask them. If the bot refuses, stop and tell the person (a refusal with
-    `limit` is explained in 14). `/drop` gives an issue back. CONTRIBUTING.md, "Taking an issue", has the rules.
+    they gave none, ask them. If the bot refuses, stop and tell the person (a refusal
+    with `limit` is explained in rule 14). `/drop` gives an issue back. CONTRIBUTING.md,
+    "Taking an issue", has the rules.
 14. **Asked to contribute with no issue named, look at all the free ones.** Any open issue
     with no assignee and no open pull request that says it fixes it may be taken, whatever
     its milestone or column. `gh issue list` shows 30 by default: use `--limit 1000` or
     `--search`. Look at the Next column and the labels `good first issue` and `help wanted`
     first, but not only there. Skip `needs decision` unless the person wants to propose an
-    option on it. Then claim as in 13. If the bot refuses with `limit`, the person has 5
-    issues in work: wait for a review or a merge (an issue whose pull request is ready for
-    review does not count), and do not report that there is no work.
+    option on it. Then claim as in 13. The limit of 5 is checked when an issue is taken. If
+    the bot refuses with `limit`, the person has 5 issues in work: a pull request that is
+    ready for review for one of them (a draft does not count), or `/drop` on one, frees a
+    place. Tell the person which, and do not report that there is no work.
 
 ## Stop and ask
 

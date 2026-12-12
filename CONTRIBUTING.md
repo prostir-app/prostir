@@ -117,13 +117,15 @@ until then stays out of Next; the reply names the open ones and which of them ar
 
 - Without write access to the repository you have at most 5 issues in work at a time,
   taken with `/take` or by a pull request. An issue is in work until you have an open
-  pull request for it that says `Fixes #N` and is ready for review. Then it is on review:
-  it stays yours while that pull request is open, but it no longer counts toward the 5.
-  A draft pull request does not take its issue out of work. If a review sends the pull
-  request back for changes, the issue stays out of the count. When all 5 are in work,
-  `/take` is refused and the reply lists them: wait for a review or a merge, or give one
-  back with `/drop`. People with write access have no limit, and their claims never
-  expire.
+  pull request for it that says `Fixes #N` and is ready for review (not a draft). Then it
+  stays yours while that pull request is open, but it no longer counts toward the 5, also
+  if a review sends the pull request back for changes. A draft pull request does not take
+  its issue out of work. The limit is checked when you take an issue, with `/take` or by
+  a pull request, and not afterwards: turning a pull request back into a draft puts its
+  issues back in work but takes nothing from you. When all 5 are in work, `/take` is
+  refused and the reply lists them: open a pull request that is ready for review for one
+  of them, or give one back with `/drop`. Then take the new one again. People with write
+  access have no limit, and their claims never expire.
 - A claim lasts until the date of its plan. On that day the bot asks how it is going,
   and the issue becomes free 3 days later. A comment from you on the issue moves that to
   3 days after the comment. `/take` with a new time sets a new plan, and the bot asks
@@ -140,9 +142,10 @@ until then stays out of Next; the reply names the open ones and which of them ar
 - People with write access may leave out the time and plan for longer.
 - For a small fix you do not need to take the issue first: open a pull request that says
   `Fixes #N`. If the issue is free, that claims it under the same rules as `/take`, with
-  no time needed (a pull request claims at most its first 5 issues). A pull request that
-  is ready for review puts its issues on review at once, so they do not count toward the
-  5; a draft does not. When it is merged, the bot closes the issue.
+  no time needed (a pull request claims at most its first 5 issues). Issues of a pull
+  request that is ready for review do not count toward the 5, those of a draft do; a
+  draft that you mark ready for review claims what it was refused for the limit. When it
+  is merged, the bot closes the issue.
 
 `/take` and `/drop` work the same way in the organisation's other repositories
 ([windows-drivers](https://github.com/prostir-app/windows-drivers) and
@@ -159,7 +162,7 @@ shows on its issue's card as linked.
 | Backlog | Open, but not wanted soon, or not ready (it needs a decision, or its sub-issues or the issues it waits for are still open). An issue that is only not wanted soon can be taken all the same. |
 | Next | Ready and wanted soon: a good place to start, not the only one. An issue is here because it has the label `priority: high` or `priority: urgent`, or because it is planned for the coming release and has the label `good first issue` or `help wanted`. |
 | In progress | Someone is assigned. |
-| In review | An open pull request by the person who holds the issue says it fixes it. |
+| In review | An open pull request by the person who holds the issue says it fixes it, a draft too. The limit of 5 is different: it counts an issue as in work while that pull request is a draft. |
 | Done | Closed. |
 
 ## Sending a change
