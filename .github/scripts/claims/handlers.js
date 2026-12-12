@@ -41,9 +41,9 @@ async function referencesByIssue(api) {
   return byIssue;
 }
 
-// The open pull requests that count for an issue. `pr` ({ number, open, refs, author })
-// is the pull request of the event being handled: its state and body in the event are
-// newer than what the list of open pull requests may show yet.
+// The open pull requests that count for an issue. `pr` ({ number, open, refs, author,
+// draft }) is the pull request of the event being handled: its state and body in the
+// event are newer than what the list of open pull requests may show yet.
 function prsFor(byIssue, number, pr) {
   let prs = byIssue.get(number) || [];
   if (pr) {
@@ -127,11 +127,15 @@ const CHEAP_REFUSALS = new Set(['closed', 'taken', 'pr-open', 'needs-decision'])
 // request (`estimate` undefined: a pull request needs none). The lookups that cost
 // calls (sub-issues, dependencies, the person's other issues) are made only when the
 // cheaper reasons have not already decided. `claimedNow` are issues this run has just
-// given the same person, which the list of their assigned issues may not show yet.
-async function decideClaim(api, issue, login, byIssue, { excludePr = null, claimedNow = [], estimate } = {}) {
+// given the same person, which the list of their assigned issues may not show yet. `pr`
+// ({ number, open, refs, author, draft }) is the pull request of the event being
+// handled, if any: it is not a rival for the issue, and its state in the event is newer
+// than what the list of open pull requests may show yet.
+async function decideClaim(api, issue, login, byIssue, { pr = null, claimedNow = [], estimate } = {}) {
   const assignees = logins(issue);
   const isMaintainer = await api.isMaintainer(login);
   const holds = assignees.some((a) => rules.sameLogin(a, login));
+  const excludePr = pr ? pr.number : null;
   const otherPrs = (byIssue.get(issue.number) || [])
     .filter((p) => p.number !== excludePr && !p.isBot && !rules.sameLogin(p.author, login))
     .map((p) => p.number);
@@ -142,7 +146,7 @@ async function decideClaim(api, issue, login, byIssue, { excludePr = null, claim
     labels: labelNames(issue),
     openSubIssues: [],
     isMaintainer,
-    openAssigned: [],
+    inWork: [],
     otherPrs,
     openDependencies: [],
     estimate: estimate || null,
@@ -156,8 +160,10 @@ async function decideClaim(api, issue, login, byIssue, { excludePr = null, claim
   if (facts.openSubIssues.length === 0) {
     facts.openDependencies = await openDependencies(api, issue);
     if (!isMaintainer && facts.openDependencies.length === 0) {
-      const mine = [...(await api.openAssignedIssues(login)), ...claimedNow];
-      facts.openAssigned = [...new Set(mine)].filter((n) => n !== issue.number);
+      // Work on review is not in work: an issue that has an open pull request of theirs
+      // ready for review does not count toward the limit, though it stays theirs.
+      const mine = [...new Set([...(await api.openAssignedIssues(login)), ...claimedNow])].filter((n) => n !== issue.number);
+      facts.inWork = rules.issuesInWork(mine, login, (number) => prsFor(byIssue, number, pr));
     }
   }
   return { decision: rules.decideTake(facts), subIssues: facts.openSubIssues, isMaintainer };
@@ -367,7 +373,14 @@ async function onPullRequest(ctx, payload) {
   const pr = payload.pull_request;
   const user = pr.user || {};
   const refs = await refsOf(api, pr.body, user.type === 'Bot' ? '' : user.login);
-  const event = { number: pr.number, open: pr.state === 'open', refs, author: user.login || '', isBot: user.type === 'Bot' };
+  const event = {
+    number: pr.number,
+    open: pr.state === 'open',
+    refs,
+    author: user.login || '',
+    isBot: user.type === 'Bot',
+    draft: Boolean(pr.draft),
+  };
 
   if (payload.action === 'closed') {
     for (const number of refs) {
@@ -403,7 +416,7 @@ async function onPullRequest(ctx, payload) {
     for (const number of refs) {
       const issue = await api.getIssue(number);
       if (!issue || issue.pull_request || issue.state !== 'open') continue;
-      const { decision } = await decideClaim(api, issue, event.author, byIssue, { excludePr: pr.number, claimedNow });
+      const { decision } = await decideClaim(api, issue, event.author, byIssue, { pr: event, claimedNow });
       if (decision.action === 'assign') {
         const result = await assign(ctx, number, event.author);
         if (result.ok) claimedNow.push(number);

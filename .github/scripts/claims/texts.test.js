@@ -106,8 +106,37 @@ test('the reminder names the plan, what keeps the issue and the day it becomes f
 
 test('the pull request note carries its marker and a reason per issue', () => {
   assert.ok(samples.pr_not_claimed.startsWith(PR_NOTE_MARKER));
-  assert.match(samples.pr_not_claimed, /^- #3: you already hold 5 open issues in this repository/m);
+  assert.match(samples.pr_not_claimed, /^- #3: you already have 5 other issues in work in this repository/m);
   assert.match(samples.pr_not_claimed, /^- #4: another pull request/m);
+});
+
+test('the limit counts issues in work, and the replies say which those are', () => {
+  assert.equal(
+    samples.limit,
+    '@ann, you already have 2 issues in work in this repository (#4, #5), and the limit is 5 at a time for ' +
+      'new contributors. An issue is in work until you have an open pull request for it that says "Fixes #N" ' +
+      'and is ready for review (a draft is not), so issues with such a pull request are not in this list. ' +
+      'Once one of these has such a pull request, or you give one back with /drop there, comment /take ' +
+      'here again.',
+  );
+  assert.doesNotMatch(samples.limit, /open issues|assigned/);
+  assert.match(
+    samples.pr_not_claimed,
+    /^- #3: .*\(an issue is in work until a pull request of yours that says it fixes it is open and ready for review\)\.$/m,
+  );
+});
+
+test('an issue that needs a decision tells what to do, in the reply and in the pull request note', () => {
+  assert.match(
+    samples.needs_decision,
+    /^@ann, this issue still needs a decision before work can start \(label "needs decision"\), so it cannot be taken yet\. To move it on, ask a maintainer here to decide, or propose your own option here with a short why\. Once the label is removed, comment \/take again\.$/,
+  );
+  const note = texts.pr_not_claimed('ann', [{ number: 5, reason: 'needs-decision' }]);
+  assert.match(
+    note,
+    /^- #5: it still needs a decision\. Ask a maintainer in the issue to decide, or propose your own option there with a short why; once the label is removed, comment \/take on it\.$/m,
+  );
+  assert.doesNotMatch(note, /[\u2013\u2014]/);
 });
 
 test('the note on a big pull request without an issue carries its own marker and names no one', () => {

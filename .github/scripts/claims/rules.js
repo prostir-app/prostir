@@ -22,9 +22,10 @@ const LABELS = Object.freeze({
   LONG_CLAIM: 'long claim',
 });
 
-// A person who is not a maintainer holds at most this many open issues at once, so
+// A person who is not a maintainer has at most this many issues in work at once, so
 // that no one locks up the issues meant for newcomers; with an AI assistant a few at a
-// time is a normal pace.
+// time is a normal pace. An issue is in work while its holder has no open pull request
+// for it that is ready for review (see `issuesInWork`): work on review is not in work.
 const CLAIM_LIMIT = 5;
 
 // A pull request by someone without write access claims at most this many issues; the
@@ -164,6 +165,20 @@ function reviewingPrs(prs, assignees) {
   return prs.filter((pr) => assignees.some((a) => sameLogin(a, pr.author)));
 }
 
+// Whether `login` has an issue on review: one of the open pull requests `prs` that say
+// they fix it is theirs and ready for review, so not a draft. A pull request by someone
+// else does not take the issue out of work, and a draft is not ready for review yet.
+function isOnReview(prs, login) {
+  return prs.some((pr) => !pr.draft && sameLogin(pr.author, login));
+}
+
+// The issues of `numbers`, all held by `login`, that count toward CLAIM_LIMIT: those
+// without a pull request of theirs on review. `prsOf(number)` gives the open pull
+// requests that say they fix that issue.
+function issuesInWork(numbers, login, prsOf) {
+  return numbers.filter((number) => !isOnReview(prsOf(number), login));
+}
+
 // The issues of this repository that an issue says it waits for, from its
 // "## Dependencies" section: lines that start with "Depends on" or "After", such as
 // "Depends on: #14, #369." or "After #633." Only the part before a parenthesis counts,
@@ -224,9 +239,9 @@ function sameLogin(a, b) {
   return String(a).toLowerCase() === String(b).toLowerCase();
 }
 
-// What a claim does, by "/take" or by a pull request. `openAssigned` lists the
-// claimant's other open issues; it is only looked at for people who are not
-// maintainers. `otherPrs` are the numbers of open pull requests by other people that
+// What a claim does, by "/take" or by a pull request. `inWork` lists the claimant's
+// other issues in work (see `issuesInWork`); it is only looked at for people who are
+// not maintainers. `otherPrs` are the numbers of open pull requests by other people that
 // say they fix the issue: the first pull request wins. `openDependencies` are the issues
 // it still waits for: others may take it once they are closed; a maintainer, who
 // decides the order, may take it now and is told what it waits for. `estimate` is from
@@ -240,7 +255,7 @@ function decideTake({
   labels,
   openSubIssues,
   isMaintainer,
-  openAssigned,
+  inWork,
   otherPrs = [],
   openDependencies = [],
   estimate = null,
@@ -268,8 +283,8 @@ function decideTake({
   if (openDependencies.length > 0 && !isMaintainer) {
     return { action: 'refuse', reason: 'depends', dependencies: openDependencies };
   }
-  if (!isMaintainer && openAssigned.length >= CLAIM_LIMIT) {
-    return { action: 'refuse', reason: 'limit', others: openAssigned };
+  if (!isMaintainer && inWork.length >= CLAIM_LIMIT) {
+    return { action: 'refuse', reason: 'limit', others: inWork };
   }
   const problem = estimateProblem();
   if (problem) return { action: 'refuse', reason: problem };
@@ -381,6 +396,8 @@ module.exports = {
   prRefs,
   isBigWithoutIssue,
   reviewingPrs,
+  isOnReview,
+  issuesInWork,
   isReady,
   computeStatus,
   decideTake,

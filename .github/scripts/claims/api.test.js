@@ -78,3 +78,27 @@ test('an assignment by someone else is by hand; by the bot or by oneself it is n
   assert.equal(await api.lastAssignment(4, 'ann'), null);
   assert.equal(await api.assignedAt(1, 'ann'), Date.parse('2026-12-02T00:00:00Z'));
 });
+
+test('a listed pull request says whether it is a draft', async () => {
+  const pulls = [
+    { number: 1, body: 'Fixes #1', user: { login: 'ann', type: 'User' }, draft: true, updated_at: '2026-12-01T00:00:00Z' },
+    { number: 2, body: null, user: { login: 'bob', type: 'User' }, draft: false, updated_at: '2026-12-01T00:00:00Z' },
+    { number: 3, body: '', user: { login: 'cid', type: 'User' }, updated_at: '2026-12-01T00:00:00Z' },
+  ];
+  const github = {
+    rest: { pulls: { list: 'pulls' } },
+    async paginate(route) {
+      assert.equal(route, 'pulls');
+      return pulls;
+    },
+  };
+  const api = makeApi({ github, owner: 'prostir-app', repo: 'prostir', log: silent, dryRun: true });
+  assert.deepEqual(
+    (await api.listOpenPulls()).map((pr) => [pr.number, pr.draft]),
+    [
+      [1, true],
+      [2, false],
+      [3, false],
+    ],
+  );
+});
