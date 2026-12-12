@@ -53,6 +53,13 @@ Read these in the repository before changing the related code. Do not guess from
   and `.github/workflows/*.yml`: the reasons behind lints, features and checks.
 - The issue the task came from. A design note for larger work is in that issue.
 
+These documents describe how things are now, not how they were planned once. When your
+change, or a check on real hardware, shows something else (an open question answered,
+a behaviour changed), update the document in the same branch, with a line on what
+changed and why where the history matters. Writing down a fact needs nobody's leave;
+changing a decision does: the wire format or meaning of a message, security, or what a
+design leaves in or out goes to the maintainer first.
+
 ## Commands
 
 Build:
