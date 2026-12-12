@@ -93,19 +93,39 @@ Outside `crates/`:
 
 ## Taking an issue
 
+Any free issue can be taken: one with no assignee and no open pull request that says it
+fixes it. Its milestone and its column on the board do not matter, so you may take an
+issue planned for after 0.2.0 because you want it now. The Next column of the
+[project board](https://github.com/orgs/prostir-app/projects/1) and the labels
+`good first issue` and `help wanted` are good places to start, not limits.
+
+The bot does not assign an issue with the label `needs decision`, because something
+about it is still to be decided. Ask a maintainer in the issue to decide, or propose your
+own option there with a short why. Once the label is removed, `/take` works.
+
 To work on an issue, comment `/take` on it, on a line of its own, with roughly how long
 you expect to need: `/take 3d`, `/take 2w`, `/take 10 days` or `/take 1 week` (a number
 alone means days; at most 6 weeks). A bot assigns it to you, puts the plan on the board
 ("2w (until 2026-12-24)") and replies. `/take` with a new time later replaces the plan.
 If it cannot assign, it says why: someone else holds the issue, it still needs a
-decision (label `needs decision`), or it is split into sub-issues (the reply lists some
-to take instead). `/drop` gives the issue back; a maintainer can also drop it for you.
+decision (label `needs decision`, see above), you already have 5 issues in work (the
+reply lists them), or it is split into sub-issues (the reply lists some to take
+instead). `/drop` gives the issue back; a maintainer can also drop it for you.
 An issue that waits for others (GitHub's "blocked by", or "Depends on: #N" and
 "After #N" under "## Dependencies" in its text) can be taken once they are closed, and
 until then stays out of Next; the reply names the open ones and which of them are free.
 
-- Without write access to the repository you hold at most 5 open issues at a time, taken
-  with `/take` or by a pull request. Claims of people with write access never expire.
+- Without write access to the repository you have at most 5 issues in work at a time,
+  taken with `/take` or by a pull request. An issue is in work until you have an open
+  pull request for it that says `Fixes #N` and is ready for review (not a draft). Then it
+  stays yours while that pull request is open, but it no longer counts toward the 5, also
+  if a review sends the pull request back for changes. A draft pull request does not take
+  its issue out of work. The limit is checked when you take an issue, with `/take` or by
+  a pull request, and not afterwards: turning a pull request back into a draft puts its
+  issues back in work but takes nothing from you. When all 5 are in work, `/take` is
+  refused and the reply lists them: open a pull request that is ready for review for one
+  of them, or give one back with `/drop`. Then take the new one again. People with write
+  access have no limit, and their claims never expire.
 - A claim lasts until the date of its plan. On that day the bot asks how it is going,
   and the issue becomes free 3 days later. A comment from you on the issue moves that to
   3 days after the comment. `/take` with a new time sets a new plan, and the bot asks
@@ -122,14 +142,16 @@ until then stays out of Next; the reply names the open ones and which of them ar
 - People with write access may leave out the time and plan for longer.
 - For a small fix you do not need to take the issue first: open a pull request that says
   `Fixes #N`. If the issue is free, that claims it under the same rules as `/take`, with
-  no time needed (a pull request claims at most its first 5 issues); when it is merged,
-  the bot closes the issue.
+  no time needed (a pull request claims at most its first 5 issues). Issues of a pull
+  request that is ready for review do not count toward the 5, those of a draft do; a
+  draft that you mark ready for review claims what it was refused for the limit. When it
+  is merged, the bot closes the issue.
 
 `/take` and `/drop` work the same way in the organisation's other repositories
 ([windows-drivers](https://github.com/prostir-app/windows-drivers) and
 [site](https://github.com/prostir-app/site)), and their issues are on the same board.
-Each repository counts on its own: the limit of 5 open issues and write access are those
-of the repository the issue is in.
+Each repository counts on its own: the limit of 5 issues in work and write access are
+those of the repository the issue is in.
 
 The [project board](https://github.com/orgs/prostir-app/projects/1) shows where each
 issue stands, and the bot keeps it up to date. It holds issues only: a pull request
@@ -137,10 +159,10 @@ shows on its issue's card as linked.
 
 | Column | What it means |
 |---|---|
-| Backlog | Open, but not wanted soon, or not ready (it needs a decision, or its sub-issues or the issues it waits for are still open). |
-| Next | Ready and wanted soon: a good place to start. An issue is here because it has the label `priority: high` or `priority: urgent`, or because it is planned for the coming release and has the label `good first issue` or `help wanted`. |
+| Backlog | Open, but not wanted soon, or not ready (it needs a decision, or its sub-issues or the issues it waits for are still open). An issue that is only not wanted soon can be taken all the same. |
+| Next | Ready and wanted soon: a good place to start, not the only one. An issue is here because it has the label `priority: high` or `priority: urgent`, or because it is planned for the coming release and has the label `good first issue` or `help wanted`. |
 | In progress | Someone is assigned. |
-| In review | An open pull request by the person who holds the issue says it fixes it. |
+| In review | An open pull request by the person who holds the issue says it fixes it, a draft too. The limit of 5 is different: it counts an issue as in work while that pull request is a draft. |
 | Done | Closed. |
 
 ## Sending a change

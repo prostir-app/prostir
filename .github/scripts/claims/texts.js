@@ -74,12 +74,25 @@ const EXAMPLE = ', for example `/take 3d`,';
 const PR_REASONS = {
   taken: 'someone else is working on it.',
   'pr-open': 'another pull request already says it fixes it.',
-  'needs-decision': 'it still needs a decision.',
+  'needs-decision':
+    'it still needs a decision. Ask a maintainer in the issue to decide, or propose your own option there ' +
+    'with a short why; once the label is removed, comment /take on it.',
   parent: 'it is split into sub-issues; refer to one of those instead.',
-  limit: `you already hold ${CLAIM_LIMIT} open issues in this repository, the limit for new contributors.`,
+  // `inWork` is the number of the person's other issues in work.
+  limit: ({ inWork }) =>
+    `you already have ${inWork || CLAIM_LIMIT} other issues in work in this repository, the limit for new ` +
+    'contributors (an issue is in work until a pull request of yours that says it fixes it is open and ready ' +
+    'for review).',
   depends: 'it waits for issues that are still open.',
   failed: 'GitHub did not accept the assignment; a maintainer can assign it by hand.',
 };
+
+// The reason line for one issue a pull request did not claim; a reason may need facts
+// of the entry (the limit says how many issues are in work).
+function prReason(entry) {
+  const reason = PR_REASONS[entry.reason] || PR_REASONS.taken;
+  return typeof reason === 'function' ? reason(entry) : reason;
+}
 
 const texts = {
   // `waitsFor` lists what the issue still waits for, when a maintainer takes it anyway;
@@ -148,8 +161,9 @@ const texts = {
 
   needs_decision: (login) =>
     `${mention(login)}, this issue still needs a decision before work can start ` +
-    `(label "needs decision"), so it cannot be taken yet. Once the label is removed, ` +
-    `comment /take again.`,
+    `(label "needs decision"), so it cannot be taken yet. To move it on, ask a maintainer ` +
+    `here to decide, or propose your own option here with a short why. Once the label is ` +
+    `removed, comment /take again.`,
 
   parent: (login, subIssues, more) =>
     `${mention(login)}, this issue is split into smaller ones, so it cannot be taken as ` +
@@ -157,11 +171,15 @@ const texts = {
     subIssues.map((n) => `- #${n}`).join('\n') +
     (more > 0 ? `\n\nand ${more} more in the list of sub-issues above.` : ''),
 
+  // `others` are the issues of the person that count: those in work, which have no open
+  // pull request of theirs ready for review.
   limit: (login, others) =>
-    `${mention(login)}, you already have ${others.length} open issues assigned in this repository ` +
+    `${mention(login)}, you already have ${others.length} issues in work in this repository ` +
     `(${others.map((n) => `#${n}`).join(', ')}), and the limit is ${CLAIM_LIMIT} at a time ` +
-    `for new contributors. Finish one or give it back with /drop there, then comment ` +
-    `/take here again.`,
+    `for new contributors. An issue is in work until you have an open pull request for it that ` +
+    `says "Fixes #N" and is ready for review (a draft is not), so issues with such a pull ` +
+    `request are not in this list. Once one of these has such a pull request, or you give one ` +
+    `back with /drop there, comment /take here again.`,
 
   assign_failed: (login) =>
     `${mention(login)}, GitHub did not accept the assignment, so the issue is still free. ` +
@@ -216,11 +234,12 @@ const texts = {
 
   done_in: (pr) => `Done in #${pr}.`,
 
-  // `refused` is a list of { number, reason } from rules.decideTake.
+  // `refused` is a list of { number, reason } from rules.decideTake; for the reason `limit`
+  // also `inWork`, how many issues of the person are in work.
   pr_not_claimed: (login, refused) =>
     `${PR_NOTE_MARKER}\n` +
     `${mention(login)}, this pull request does not claim these issues:\n\n` +
-    refused.map(({ number, reason }) => `- #${number}: ${PR_REASONS[reason] || PR_REASONS.taken}`).join('\n') +
+    refused.map((entry) => `- #${entry.number}: ${prReason(entry)}`).join('\n') +
     `\n\nThey stay where they are on the board, and merging still closes them.`,
 
   pr_no_issue: () =>

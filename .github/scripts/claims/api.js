@@ -96,6 +96,7 @@ function makeApi({ github, owner, repo, log, dryRun }) {
           body: pr.body || '',
           author: pr.user ? pr.user.login : '',
           isBot: Boolean(pr.user && pr.user.type === 'Bot'),
+          draft: Boolean(pr.draft),
           updatedAt: pr.updated_at,
         }));
       }

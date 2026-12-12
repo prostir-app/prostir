@@ -92,6 +92,32 @@ test('a pull request reviews an issue only when its author holds the issue', () 
   assert.deepEqual(rules.reviewingPrs(prs, []), []);
 });
 
+test('an issue is on review only with an open pull request of its holder that is not a draft', () => {
+  const ready = { number: 30, author: 'Ann', draft: false };
+  assert.equal(rules.isOnReview([ready], 'ann'), true);
+  // Missing "draft" (a pull request listed without it) is read as ready.
+  assert.equal(rules.isOnReview([{ number: 30, author: 'ann' }], 'ann'), true);
+  // A draft is not ready for review yet.
+  assert.equal(rules.isOnReview([{ ...ready, draft: true }], 'ann'), false);
+  // Another person's pull request does not take the issue out of work for this one.
+  assert.equal(rules.isOnReview([{ number: 31, author: 'bob', draft: false }], 'ann'), false);
+  assert.equal(rules.isOnReview([], 'ann'), false);
+  // One ready pull request among others is enough.
+  assert.equal(rules.isOnReview([{ ...ready, draft: true }, { number: 31, author: 'bob' }, { ...ready, number: 32 }], 'ann'), true);
+});
+
+test('only the issues without a pull request on review are in work', () => {
+  const prs = {
+    1: [{ number: 30, author: 'ann', draft: false }],
+    2: [{ number: 31, author: 'ann', draft: true }],
+    3: [{ number: 32, author: 'bob', draft: false }],
+    // 4 has no pull request.
+  };
+  const prsOf = (number) => prs[number] || [];
+  assert.deepEqual(rules.issuesInWork([1, 2, 3, 4], 'ann', prsOf), [2, 3, 4]);
+  assert.deepEqual(rules.issuesInWork([], 'ann', prsOf), []);
+});
+
 test('text that is not a closing reference', () => {
   assert.deepEqual(rules.parseRefs('Fixes #', REPO), []);
   assert.deepEqual(rules.parseRefs('See #12', REPO), []);
@@ -174,7 +200,7 @@ function take(overrides) {
     labels: [],
     openSubIssues: [],
     isMaintainer: false,
-    openAssigned: [],
+    inWork: [],
     estimate: TWO_WEEKS,
     ...overrides,
   });
@@ -184,12 +210,12 @@ const TWO_WEEKS = { days: 14, text: '2w' };
 
 test('/take on a free issue assigns', () => {
   assert.deepEqual(take({}), { action: 'assign', estimate: TWO_WEEKS, waitsFor: [] });
-  assert.equal(take({ openAssigned: [4] }).action, 'assign');
+  assert.equal(take({ inWork: [4] }).action, 'assign');
 });
 
 test('/take by the assignee renews, whatever else holds', () => {
   assert.deepEqual(take({ assignees: ['Ann'] }), { action: 'renew', estimate: TWO_WEEKS });
-  assert.equal(take({ assignees: ['ann'], labels: ['needs decision'], openAssigned: [1, 2] }).action, 'renew');
+  assert.equal(take({ assignees: ['ann'], labels: ['needs decision'], inWork: [1, 2] }).action, 'renew');
   // A renewal without a plan keeps the old one.
   assert.deepEqual(take({ assignees: ['ann'], estimate: null }), { action: 'renew', estimate: null });
 });
@@ -220,8 +246,8 @@ test('/take refusals and their reasons', () => {
   assert.deepEqual(take({ otherPrs: [30] }), { action: 'refuse', reason: 'pr-open', prs: [30] });
   assert.deepEqual(take({ labels: ['needs decision'] }), { action: 'refuse', reason: 'needs-decision' });
   assert.deepEqual(take({ openSubIssues: [{ number: 3, assignees: [] }] }), { action: 'refuse', reason: 'parent' });
-  assert.deepEqual(take({ openAssigned: [4, 5, 6, 7, 8] }), { action: 'refuse', reason: 'limit', others: [4, 5, 6, 7, 8] });
-  assert.equal(take({ openAssigned: [4, 5, 6, 7] }).action, 'assign');
+  assert.deepEqual(take({ inWork: [4, 5, 6, 7, 8] }), { action: 'refuse', reason: 'limit', others: [4, 5, 6, 7, 8] });
+  assert.equal(take({ inWork: [4, 5, 6, 7] }).action, 'assign');
 });
 
 test('an issue that waits for open ones: refused, but a maintainer may take it', () => {
@@ -234,7 +260,7 @@ test('an issue that waits for open ones: refused, but a maintainer may take it',
 });
 
 test('a maintainer has no limit', () => {
-  assert.equal(take({ isMaintainer: true, openAssigned: [1, 2, 3] }).action, 'assign');
+  assert.equal(take({ isMaintainer: true, inWork: [1, 2, 3] }).action, 'assign');
   // ...but the other refusals hold for maintainers too.
   assert.equal(take({ isMaintainer: true, assignees: ['bob'] }).reason, 'taken');
 });

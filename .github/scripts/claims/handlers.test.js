@@ -50,6 +50,7 @@ function fakeRepo({
     node_id: i.node_id,
     state: i.state,
     body: i.body,
+    milestone: i.milestone || null,
     labels: i.labels.map((name) => ({ name })),
     assignees: i.assignees.map((login) => ({ login })),
     comments: i.comments.length,
@@ -201,6 +202,134 @@ test('/take by a newcomer with five open issues is refused; a maintainer is not'
   assert.deepEqual(repo.issue(1).assignees, ['max']);
 });
 
+// Five issues held by ann, numbers 2 to 6, and a free issue 1 to take. `pulls` are open
+// pull requests, each as { number, body, author, draft }.
+function fiveHeldAndOneFree(pulls = [], extraIssues = []) {
+  const held = [2, 3, 4, 5, 6].map((number) => ({ number, assignees: ['ann'] }));
+  return fakeRepo({ issues: [{ number: 1 }, ...held, ...extraIssues], pulls: pulls.map((p) => ({ updatedAt: iso(0), ...p })) });
+}
+
+test('issues with a pull request of the person ready for review do not count toward the limit', async () => {
+  // Five pull requests in a night: every issue is on review, so none is in work.
+  const pulls = [2, 3, 4, 5, 6].map((n) => ({ number: 40 + n, body: `Fixes #${n}`, author: 'ann' }));
+  const repo = fiveHeldAndOneFree(pulls);
+  await handlers.onComment(repo.ctx, commentEvent(1, 'ann', '/take 2w'));
+  assert.deepEqual(repo.issue(1).assignees, ['ann']);
+  assert.match(comments(repo.writes)[0], /yours now/);
+  // The issues on review stay theirs.
+  assert.deepEqual([2, 3, 4, 5, 6].map((n) => repo.issue(n).assignees), Array(5).fill(['ann']));
+});
+
+test('each issue that goes on review frees one place', async () => {
+  // Six issues held (the sixth was assigned by a maintainer), and one free to take.
+  const held = [2, 3, 4, 5, 6, 7].map((number) => ({ number, assignees: ['ann'] }));
+  const make = (pulls) => fakeRepo({ issues: [{ number: 1 }, ...held], pulls: pulls.map((n) => ({ number: 40 + n, body: `Fixes #${n}`, author: 'ann', updatedAt: iso(0) })) });
+  const none = make([]);
+  await handlers.onComment(none.ctx, commentEvent(1, 'ann', '/take 2w'));
+  assert.deepEqual(none.issue(1).assignees, []);
+  // One on review leaves five in work: still full.
+  const one = make([2]);
+  await handlers.onComment(one.ctx, commentEvent(1, 'ann', '/take 2w'));
+  assert.deepEqual(one.issue(1).assignees, []);
+  // Two on review leave four in work: room for one more.
+  const two = make([2, 3]);
+  await handlers.onComment(two.ctx, commentEvent(1, 'ann', '/take 2w'));
+  assert.deepEqual(two.issue(1).assignees, ['ann']);
+});
+
+test('a draft pull request leaves its issue in work', async () => {
+  const pulls = [2, 3, 4, 5, 6].map((n) => ({ number: 40 + n, body: `Fixes #${n}`, author: 'ann', draft: true }));
+  const repo = fiveHeldAndOneFree(pulls);
+  await handlers.onComment(repo.ctx, commentEvent(1, 'ann', '/take 2w'));
+  assert.deepEqual(repo.issue(1).assignees, []);
+  assert.match(comments(repo.writes)[0], /you already have 5 issues in work in this repository \(#2, #3, #4, #5, #6\)/);
+});
+
+test('a pull request of someone else does not take an issue out of work', async () => {
+  // Bob's pull request says it fixes #2 and #3, which ann holds: it is not hers.
+  const pulls = [{ number: 50, body: 'Fixes #2\nFixes #3', author: 'bob' }];
+  const repo = fiveHeldAndOneFree(pulls);
+  await handlers.onComment(repo.ctx, commentEvent(1, 'ann', '/take 2w'));
+  assert.deepEqual(repo.issue(1).assignees, []);
+  assert.match(comments(repo.writes)[0], /\(#2, #3, #4, #5, #6\)/);
+});
+
+test('a pull request that only mentions an issue, or fixes another, does not take it out of work', async () => {
+  const pulls = [
+    { number: 42, body: 'See #2 and part of #3', author: 'ann' },
+    { number: 43, body: 'Fixes #99', author: 'ann' },
+    { number: 44, body: 'Fixes prostir-app/site#4', author: 'ann' },
+  ];
+  const repo = fiveHeldAndOneFree(pulls);
+  await handlers.onComment(repo.ctx, commentEvent(1, 'ann', '/take 2w'));
+  assert.deepEqual(repo.issue(1).assignees, []);
+});
+
+test('the reply to the limit lists only the issues in work', async () => {
+  // Seven held: #6 and #7 are on review, five are in work.
+  const pulls = [
+    { number: 46, body: 'Fixes #6', author: 'ann' },
+    { number: 47, body: 'Fixes #7', author: 'ann' },
+  ];
+  const repo = fiveHeldAndOneFree(pulls, [{ number: 7, assignees: ['ann'] }, { number: 8, assignees: ['ann'] }]);
+  await handlers.onComment(repo.ctx, commentEvent(1, 'ann', '/take 2w'));
+  assert.deepEqual(repo.issue(1).assignees, []);
+  assert.match(comments(repo.writes)[0], /you already have 5 issues in work in this repository \(#2, #3, #4, #5, #8\)/);
+});
+
+test('one pull request takes at most its first five issues out of work', async () => {
+  // Eight issues held; one pull request names all of them, but only its first five count
+  // for it (the rule for a pull request by someone without write access).
+  const held = [1, 2, 3, 4, 5, 6, 7, 8].map((number) => ({ number, assignees: ['ann'] }));
+  const body = [8, 7, 6, 5, 4, 3, 2, 1].map((n) => `Fixes #${n}`).join('\n');
+  const repo = fakeRepo({ issues: [{ number: 9 }, ...held], pulls: [{ number: 40, body, author: 'ann', updatedAt: iso(0) }] });
+  await handlers.onComment(repo.ctx, commentEvent(9, 'ann', '/take 2w'));
+  // #8 to #4 are on review; #3, #2 and #1 are in work: room for one more.
+  assert.deepEqual(repo.issue(9).assignees, ['ann']);
+  const stuck = fakeRepo({
+    issues: [{ number: 9 }, ...held, { number: 10, assignees: ['ann'] }, { number: 11, assignees: ['ann'] }],
+    pulls: [{ number: 40, body, author: 'ann', updatedAt: iso(0) }],
+  });
+  await handlers.onComment(stuck.ctx, commentEvent(9, 'ann', '/take 2w'));
+  assert.deepEqual(stuck.issue(9).assignees, []);
+  assert.match(comments(stuck.writes)[0], /you already have 5 issues in work in this repository \(#1, #2, #3, #10, #11\)/);
+});
+
+test('any free issue can be taken, whatever its milestone or column', async () => {
+  const issues = [
+    // Planned for after the coming release, with no label: in the Backlog column.
+    { number: 1, milestone: { title: 'After 0.2.0' } },
+    // No milestone and no label: Backlog too.
+    { number: 2 },
+    // Offered to contributors for the coming release: in the Next column.
+    { number: 3, milestone: { title: '0.2.0' }, labels: ['good first issue'] },
+    // Offered, but for a later release: Backlog.
+    { number: 4, milestone: { title: 'After 0.2.0' }, labels: ['help wanted'] },
+  ];
+  const repo = fakeRepo({ issues });
+  for (const n of [1, 2, 3, 4]) await handlers.onIssue(repo.ctx, { action: 'opened', issue: { number: n } });
+  assert.deepEqual(
+    repo.board.writes.map((w) => w[1]),
+    ['Backlog', 'Backlog', 'Next', 'Backlog'],
+  );
+  for (const n of [1, 2, 3, 4]) await handlers.onComment(repo.ctx, commentEvent(n, 'ann', '/take 2w'));
+  assert.deepEqual([1, 2, 3, 4].map((n) => repo.issue(n).assignees), [['ann'], ['ann'], ['ann'], ['ann']]);
+  assert.ok(comments(repo.writes).every((c) => /yours now/.test(c)));
+});
+
+test('an issue that needs a decision is not assigned, and the reply says what to do', async () => {
+  const repo = fakeRepo({ issues: [{ number: 1, labels: ['needs decision'] }] });
+  await handlers.onComment(repo.ctx, commentEvent(1, 'ann', '/take 2w'));
+  assert.deepEqual(repo.issue(1).assignees, []);
+  const reply = comments(repo.writes)[0];
+  assert.match(reply, /ask a maintainer here to decide, or propose your own option here with a short why/);
+  assert.match(reply, /Once the label is removed, comment \/take again\./);
+  // With the label removed, /take works.
+  repo.issue(1).labels = [];
+  await handlers.onComment(repo.ctx, commentEvent(1, 'ann', '/take 2w'));
+  assert.deepEqual(repo.issue(1).assignees, ['ann']);
+});
+
 test('/take on a parent lists its free open sub-issues first', async () => {
   const issues = [
     { number: 1, subIssues: [2, 3, 4] },
@@ -297,11 +426,11 @@ test('a pull request does not claim or review an issue someone else holds, and s
   assert.equal(repo.writes.filter((w) => w[0] === 'comment').length, 1);
 });
 
-test('a pull request claim keeps the limit of new contributors', async () => {
+test('a draft pull request claim keeps the limit of new contributors', async () => {
   const held = [4, 5, 6, 7].map((number) => ({ number, assignees: ['ann'] }));
   const issues = [{ number: 1 }, { number: 2 }, { number: 3 }, ...held];
   const repo = fakeRepo({ issues });
-  await handlers.onPullRequest(repo.ctx, prEvent('opened', { body: 'Fixes #1\nFixes #2\nFixes #3' }));
+  await handlers.onPullRequest(repo.ctx, prEvent('opened', { body: 'Fixes #1\nFixes #2\nFixes #3', draft: true }));
   assert.deepEqual(repo.issue(1).assignees, ['ann']);
   assert.deepEqual(repo.issue(2).assignees, []);
   assert.deepEqual(repo.issue(3).assignees, []);
@@ -311,8 +440,55 @@ test('a pull request claim keeps the limit of new contributors', async () => {
     [3, 'Backlog'],
   ]);
   const note = comments(repo.writes)[0];
-  assert.match(note, /- #2: you already hold 5/);
-  assert.match(note, /- #3: you already hold 5/);
+  assert.match(note, /- #2: you already have 5 other issues in work/);
+  assert.match(note, /- #3: you already have 5 other issues in work/);
+});
+
+test('a draft marked ready for review claims the issues it was refused for the limit', async () => {
+  const held = [4, 5, 6, 7].map((number) => ({ number, assignees: ['ann'] }));
+  const repo = fakeRepo({ issues: [{ number: 1 }, { number: 2 }, { number: 3 }, ...held] });
+  const body = 'Fixes #1\nFixes #2\nFixes #3';
+  await handlers.onPullRequest(repo.ctx, prEvent('opened', { body, draft: true }));
+  assert.deepEqual([1, 2, 3].map((n) => repo.issue(n).assignees), [['ann'], [], []]);
+  await handlers.onPullRequest(repo.ctx, prEvent('ready_for_review', { body }));
+  assert.deepEqual([1, 2, 3].map((n) => repo.issue(n).assignees), [['ann'], ['ann'], ['ann']]);
+  // The note about the refusal was posted once, when it happened.
+  assert.equal(comments(repo.writes).length, 1);
+});
+
+test('the pull request note names how many issues are in work', async () => {
+  const held = [4, 5, 6, 7, 8, 9, 10].map((number) => ({ number, assignees: ['ann'] }));
+  const repo = fakeRepo({ issues: [{ number: 1 }, ...held] });
+  await handlers.onPullRequest(repo.ctx, prEvent('opened', { body: 'Fixes #1', draft: true }));
+  assert.match(comments(repo.writes)[0], /- #1: you already have 7 other issues in work/);
+});
+
+test('a pull request ready for review claims all its issues: they are on review, not in work', async () => {
+  const held = [4, 5, 6, 7].map((number) => ({ number, assignees: ['ann'] }));
+  const issues = [{ number: 1 }, { number: 2 }, { number: 3 }, ...held];
+  const repo = fakeRepo({ issues });
+  await handlers.onPullRequest(repo.ctx, prEvent('opened', { body: 'Fixes #1\nFixes #2\nFixes #3' }));
+  assert.deepEqual([1, 2, 3].map((n) => repo.issue(n).assignees), [['ann'], ['ann'], ['ann']]);
+  assert.deepEqual(comments(repo.writes), []);
+});
+
+test('a pull request ready for review does not claim anything for a person with five issues in work', async () => {
+  const held = [4, 5, 6, 7, 8].map((number) => ({ number, assignees: ['ann'] }));
+  const repo = fakeRepo({ issues: [{ number: 1 }, { number: 2 }, ...held] });
+  await handlers.onPullRequest(repo.ctx, prEvent('opened', { body: 'Fixes #1\nFixes #2' }));
+  assert.deepEqual([1, 2].map((n) => repo.issue(n).assignees), [[], []]);
+  assert.match(comments(repo.writes)[0], /- #1: you already have 5 other issues in work/);
+});
+
+test('a pull request that the event says is ready counts as ready, though the older list shows a draft', async () => {
+  // The list of open pull requests still shows the pull request as a draft; the event
+  // says it is ready.
+  const held = [4, 5, 6, 7].map((number) => ({ number, assignees: ['ann'] }));
+  const issues = [{ number: 1 }, { number: 2 }, ...held];
+  const stale = [{ number: 30, body: 'Fixes #1\nFixes #2', author: 'ann', draft: true, updatedAt: iso(0) }];
+  const repo = fakeRepo({ issues, pulls: stale });
+  await handlers.onPullRequest(repo.ctx, prEvent('edited', { body: 'Fixes #1\nFixes #2', from: 'Fixes #1' }));
+  assert.deepEqual([1, 2].map((n) => repo.issue(n).assignees), [['ann'], ['ann']]);
 });
 
 test('a maintainer has no limit for pull request claims', async () => {
