@@ -7,3 +7,7 @@ packaging/** linguist-detectable=false
 tests/env-matrix/** linguist-detectable=false
 crates/prostir-client/tests/models/*.py linguist-detectable=false
 *.nix linguist-detectable=false
+# Translations are text for people, not code.
+lang/** linguist-detectable=false
+# A test stand-in for pactl.
+crates/prostir/tests/e2e/fake-pactl/** linguist-detectable=false
