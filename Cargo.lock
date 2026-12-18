@@ -4556,7 +4556,7 @@ dependencies = [
  "libcrux-ml-kem",
  "log",
  "ml-kem",
- "rand_core 0.6.4",
+ "rand_core 0.10.1",
  "sha2 0.10.9",
  "shake",
  "snow",

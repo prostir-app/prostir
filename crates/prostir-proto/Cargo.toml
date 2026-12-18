@@ -52,7 +52,7 @@ curve25519-dalek = { version = "4", default-features = false }
 ml-kem = { version = "0.3.4", default-features = false }
 # The traits of `spake2`'s randomness, for the test that pins the bytes of a pairing
 # with a fixed seed.
-rand_core = { version = "0.6", default-features = false }
+rand_core = { version = "0.10", default-features = false }
 shake = { version = "0.1", default-features = false }
 
 [lints]
