@@ -29,7 +29,7 @@ hmac = "0.12"
 # 0.10 and `rand_core`, which nothing here calls.
 libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem768"] }
 log.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 snow.workspace = true
 spake2 = "0.4"
 # Comparisons of tags that do not stop at the first difference (`secure::tags_match`,
