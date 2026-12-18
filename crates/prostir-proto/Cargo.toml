@@ -22,7 +22,7 @@ test-support = []
 
 [dependencies]
 getrandom = "0.3"
-hmac = "0.12"
+hmac = "0.13"
 # ML-KEM-768 for the hybrid handshake (`link::kem`): its formally verified portable
 # code (the module calls it by name), no other parameter set, and without its `rand`
 # feature (the randomness is `getrandom`'s). Its `libcrux-traits` still brings `rand`
