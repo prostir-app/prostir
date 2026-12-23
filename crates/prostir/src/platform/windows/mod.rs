@@ -1,5 +1,6 @@
 //! Windows. The system part is there: places of files (`system.rs`), the lock of the one
-//! Prostir (`lock.rs`). The rest has every
+//! Prostir (`lock.rs`), autostart, a start apart from the console, what asks to quit
+//! (`quit.rs`). The rest has every
 //! name the core uses, with the signature Linux's has (see `platform/mod.rs`), and does
 //! nothing yet: the desktop says it is not supported, the sound, the tray and the
 //! dialogs are absent, the local API has no transport, and the sockets' watcher does not
@@ -7,9 +8,11 @@
 //! takes anything (`sockets::take`). What each part will be is in `design/windows.md`.
 
 mod audio;
+pub mod autostart;
 pub mod local_api;
 mod lock;
 mod memory;
+mod quit;
 mod sockets;
 mod system;
 pub mod watcher;
@@ -160,16 +163,17 @@ impl crate::platform::Os for Os {
         lock::Place::of_this_user().ok()?.holder("watcher")
     }
 
+    /// Nothing asks for the settings window this way until the sockets' watcher is
+    /// there, so `_on_window` is not called yet.
     fn on_quit_request(
         on_quit: impl FnOnce(&'static str) + Send + 'static,
-        on_window: impl Fn() + Send + 'static,
+        _on_window: impl Fn() + Send + 'static,
     ) {
-        system::on_quit_request(on_quit, on_window);
+        quit::on_quit_request(on_quit);
     }
 
-    /// Nothing ends the program by a time on Windows: nothing to end before.
     fn quit_by() -> Option<Instant> {
-        None
+        quit::quit_by()
     }
 
     fn wake_watcher() -> bool {
@@ -248,41 +252,6 @@ pub mod notifications {
 
     pub fn watch(_show: impl Fn(String) + Send + 'static) -> Option<Watcher> {
         None
-    }
-}
-
-/// Starting with the session (the `Run` key): not there yet.
-pub mod autostart {
-    pub fn available() -> bool {
-        false
-    }
-
-    pub fn enabled() -> bool {
-        false
-    }
-
-    pub fn set(_on: bool) {}
-
-    pub fn first_start() {}
-
-    pub fn quit_until_login() {}
-
-    /// No autostart entry of 0.1 on Windows.
-    pub fn migrate() -> bool {
-        false
-    }
-
-    pub fn start_service() -> bool {
-        false
-    }
-
-    pub fn start_in_user_manager(_args: &[&str]) -> bool {
-        false
-    }
-
-    /// Nothing of the system holds the sockets on Windows: the watcher does.
-    pub fn socket_waits() -> bool {
-        false
     }
 }
 

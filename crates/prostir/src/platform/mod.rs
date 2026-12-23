@@ -133,7 +133,10 @@ use windows::Os as Here;
 #[cfg(all(windows, feature = "desktop", not(feature = "fake-desktop")))]
 pub use windows::*;
 
-// The part of Windows that is only rules (its names): declared here, so that their tests run on every system.
+// The parts of Windows that are only rules (names, what asks to quit): declared here, so that their tests run on every system.
+#[cfg(any(all(windows, not(feature = "fake-desktop")), test))]
+#[path = "windows/asks.rs"]
+mod windows_asks;
 #[cfg(any(all(windows, not(feature = "fake-desktop")), test))]
 #[path = "windows/names.rs"]
 mod windows_names;

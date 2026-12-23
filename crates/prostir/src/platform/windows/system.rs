@@ -8,6 +8,7 @@ use std::process::{Child, Command};
 
 use anyhow::{Result, bail};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_RoamingAppData, SHGetKnownFolderPath,
 };
@@ -50,22 +51,19 @@ pub fn wake_watcher() -> bool {
     false
 }
 
-/// Starts `command` apart from this console.
+/// Starts `command` apart from this console: it has none, so closing this one does not
+/// end it, and it is of a group of its own, so Ctrl+C here is not for it.
 pub fn start_detached(mut command: Command) -> std::io::Result<Child> {
-    command.spawn()
+    use std::os::windows::process::CommandExt;
+    command
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
 }
 
 /// Who started this process: Windows' autostart runs `prostir serve` itself, so a
 /// bare `prostir` is never taken for one started at login.
 pub fn launch_context() -> crate::login::Started {
     crate::login::Started::default()
-}
-
-/// What asks the program to quit (console events, `WM_ENDSESSION`): not followed yet.
-pub fn on_quit_request(
-    _on_quit: impl FnOnce(&'static str) + Send + 'static,
-    _on_window: impl Fn() + Send + 'static,
-) {
 }
 
 /// Ends the process at once (see the Linux one): `ExitProcess` runs the libraries'
@@ -136,5 +134,23 @@ mod tests {
         assert!(settings.is_dir(), "{}", settings.display());
         assert!(caches.is_dir(), "{}", caches.display());
         assert_ne!(settings, caches);
+    }
+
+    /// The manifest is in the program (see `build.rs`): Windows scales nothing for it.
+    #[test]
+    fn the_program_is_aware_of_each_monitors_dpi() {
+        use windows_sys::Win32::UI::HiDpi::{
+            AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            GetThreadDpiAwarenessContext,
+        };
+        // SAFETY: no pointers: this thread's context (the process's, which nothing here
+        // changes) and a constant one.
+        let aware = unsafe {
+            AreDpiAwarenessContextsEqual(
+                GetThreadDpiAwarenessContext(),
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            )
+        };
+        assert_ne!(aware, 0);
     }
 }
