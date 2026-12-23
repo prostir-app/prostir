@@ -225,7 +225,8 @@ mod tests {
     use std::process::{Child, Stdio};
 
     use windows_sys::Win32::System::Console::{
-        AllocConsole, CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, GetConsoleCP,
+        AllocConsole, CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, GetConsoleCP, GetStdHandle,
+        STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
     };
     use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -330,8 +331,17 @@ mod tests {
     fn ctrl_break_in_the_console_quits() {
         // SAFETY: no arguments.
         if unsafe { GetConsoleCP() } == 0 {
-            // SAFETY: no arguments; the tests run without a console.
+            // The tests run without a console. A new one may take the place of the
+            // standard handles, and what the tests say after would be lost in it.
+            let kinds = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+            // SAFETY: plain numbers that name this process's standard handles.
+            let kept = kinds.map(|kind| (kind, unsafe { GetStdHandle(kind) }));
+            // SAFETY: no arguments.
             assert_ne!(unsafe { AllocConsole() }, 0);
+            for (kind, handle) in kept {
+                // SAFETY: the handle this process had there, which is still open.
+                assert_ne!(unsafe { SetStdHandle(kind, handle) }, 0);
+            }
         }
         let mut child = Ends(
             test_child("quit::tests::the_program_asked_to_quit")

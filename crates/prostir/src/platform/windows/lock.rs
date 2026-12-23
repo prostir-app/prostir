@@ -388,6 +388,7 @@ pub fn held_by(e: &anyhow::Error) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::path::Path;
 
     use anyhow::anyhow;
@@ -544,7 +545,11 @@ mod tests {
     fn a_lock_of_another_owner_is_refused() {
         let place = place("other");
         let Ok(_theirs) = make(&place.name, "O:BAD:(A;;GA;;;WD)") else {
-            eprintln!("not run: this needs a program that runs as administrator");
+            // Past the test harness, which hides what a test that passes prints.
+            let _ = writeln!(
+                io::stderr(),
+                "a_lock_of_another_owner_is_refused checked NOTHING: not an administrator"
+            );
             return;
         };
         assert_eq!(place.holder("serve"), None);
