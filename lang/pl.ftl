@@ -304,7 +304,7 @@ pc-windows-no-screenshots-yet = Zrzuty ekranu nie są jeszcze robione w systemie
 pc-windows-no-system-holds-the-sockets = W systemie Windows żadna usługa systemowa nie przechowuje gniazd Prostir
 pc-windows-the-watcher-does-not-run-yet = Obserwator gniazd nie działa jeszcze w systemie Windows
 
-## src/platform/local_api.rs
+## src/platform/linux/local_api/service.rs
 
 pc-local-api-prostir-is-quitting = Prostir się zamyka
 

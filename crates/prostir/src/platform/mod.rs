@@ -71,9 +71,14 @@
 //!
 //! The network belongs to the operating system, not to the desktop: `net.rs` holds
 //! it for every desktop, the fake one too, with a part for each operating system. So
-//! does the PC's Wi-Fi (`wifi.rs`). What every Unix platform shares (signals, the
-//! lock file, the sockets in systemd's way, the watcher, processes) is in modules of
-//! their own here, under `cfg(unix)`.
+//! does the PC's Wi-Fi (`wifi.rs`). What every Unix platform shares is under
+//! `cfg(unix)`: signals, the lock file and processes in `posix/`; the sockets in
+//! systemd's way and their watcher in modules of their own here, since they also hold
+//! what only Linux has.
+//!
+//! The D-Bus local API and the `pactl` sound modules are files in `linux/`, but are
+//! declared here by path: the fake desktop uses them too, and it is built without the
+//! `linux` module.
 //!
 //! The compiler checks the list: the core does not build until everything is there.
 //! `fake/` is the smallest complete example: a desktop that exists only in memory,
@@ -96,11 +101,13 @@ pub use contract::*;
 // The sound part of the contract, and following the sound system's changes (the same
 // loop for PipeWire's `pactl subscribe` and the fake desktop's). Windows (step 11c)
 // hears of its devices' changes from the system itself (`IMMNotificationClient`,
-// `IAudioEndpointVolumeCallback`) and needs none of the `unix` modules: the loop of
-// `sound_events` reads lines from a pipe, `pulse` runs `pactl`, `process` other
-// programs.
+// `IAudioEndpointVolumeCallback`) and needs none of these modules: the loop of
+// `sound_events` reads lines from a pipe and `pulse` runs `pactl` (both only on Linux),
+// `process` runs other programs (on every Unix system).
 #[cfg(unix)]
-mod process;
+mod posix;
+#[cfg(unix)]
+use posix::{lock, process};
 #[cfg(unix)]
 pub use process::{launch_context, no_core_dumps, start_detached, wake_watcher};
 
@@ -108,10 +115,12 @@ pub use process::{launch_context, no_core_dumps, start_detached, wake_watcher};
 /// they are for now.
 #[cfg(not(unix))]
 pub fn no_core_dumps() {}
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+#[path = "linux/pulse.rs"]
 mod pulse;
 pub mod sound;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+#[path = "linux/sound_events.rs"]
 mod sound_events;
 
 #[cfg(all(
@@ -151,7 +160,7 @@ pub mod wifi;
 // `on_quit_request` is what every operating system has: Windows asks a program to
 // quit with window messages and console events, not signals.
 #[cfg(unix)]
-pub mod signals;
+pub use posix::signals;
 #[cfg(unix)]
 pub use signals::quit_by;
 #[cfg(unix)]
@@ -175,8 +184,6 @@ pub mod watcher;
 
 // The lock file of the one Prostir of a user.
 #[cfg(unix)]
-mod lock;
-#[cfg(unix)]
 pub use lock::{Lock, held_by, is_held as runs_already};
 
 /// Ends the process at once, without the exit handlers of the libraries it loaded:
@@ -194,6 +201,7 @@ pub fn end_now(code: i32) -> ! {
 
 // The local API on the session bus, the same on every Linux desktop and the fake one.
 #[cfg(target_os = "linux")]
+#[path = "linux/local_api/mod.rs"]
 pub mod local_api;
 
 #[cfg(not(any(target_os = "linux", windows, feature = "fake-desktop")))]

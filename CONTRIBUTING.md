@@ -72,7 +72,7 @@ All code is Rust, in a Cargo workspace (`crates/`):
 | `prostir-layout` | Where the monitors go: layout rules (vector maths only, no input or output, nothing tied to an operating system), shared by the PC and the headset. |
 | `prostir-api` | The local API's types (requests, replies, events, state), shared by the PC program and its clients. Described in [LOCAL-API.md](LOCAL-API.md). |
 | `prostir-lang` | The translation engine (Fluent) and the built-in language files. |
-| `prostir` | The PC program: virtual outputs, capture, encoders, sound, tray, discovery, `prostir ctl` and `prostir mcp`. One folder per platform under `src/platform/` (`linux/`, `windows/`, and `fake/` for tests). |
+| `prostir` | The PC program: virtual outputs, capture, encoders, sound, tray, discovery, `prostir ctl` and `prostir mcp`. One folder per platform under `src/platform/` (`linux/`, `windows/`, `posix/` for what every Unix system shares, and `fake/` for tests). |
 | `prostir-window` | The PC settings window. A library of `prostir`, started as `prostir window`. |
 | `prostir-client` | The headset app (OpenXR on Android): the core (model, rules, what the menu shows) builds and is tested on any system, the shell (`main_loop`, `platform`, decoders) is Android's. |
 | `prostir-testkit` | A fake headset and a fake PC, and the `prostir-probe` and `prostir-trust` programs, for tests and for checking by hand. |

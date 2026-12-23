@@ -1,7 +1,7 @@
 //! The local API on the service's side: the requests, answers, events and state of
 //! the crate `prostir-api` (shared with every client), and how they travel between
 //! the control loop (`main.rs`) and a transport (D-Bus on Linux, see
-//! `platform/local_api`; a named pipe on Windows later).
+//! `platform/linux/local_api`; a named pipe on Windows later).
 //!
 //! A transport turns each request into `Event::Ctl` with a [`Reply`] of its own, and
 //! sends out the [`Note`]s the control loop gives it, in order: a reply never goes out

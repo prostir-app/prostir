@@ -13,7 +13,7 @@
 //!
 //! # Linux
 //!
-//! One long-lived `pactl subscribe` (see `sound_events.rs`), restarted with a growing
+//! One long-lived `pactl subscribe` (see `linux/sound_events.rs`), restarted with a growing
 //! pause when it ends. Its lines name what changed (the headset's sink, the
 //! microphone, a recording stream); the watcher then reads that device again and says
 //! what is new. The capture reads the sink's monitor, which comes before the sink's

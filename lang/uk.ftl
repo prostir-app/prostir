@@ -298,7 +298,7 @@ pc-windows-no-screenshots-yet = У Windows Prostir ще не робить зні
 pc-windows-no-system-holds-the-sockets = У Windows немає системної служби, яка тримала б сокети Prostir
 pc-windows-the-watcher-does-not-run-yet = У Windows спостерігач за сокетами Prostir ще не працює
 
-## src/platform/local_api.rs
+## src/platform/linux/local_api/service.rs
 
 pc-local-api-prostir-is-quitting = Prostir завершує роботу
 

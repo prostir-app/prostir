@@ -311,7 +311,7 @@ pc-windows-no-screenshots-yet = Screenshots are not taken on Windows yet
 pc-windows-no-system-holds-the-sockets = On Windows no system service holds Prostir's sockets
 pc-windows-the-watcher-does-not-run-yet = The sockets' watcher does not run on Windows yet
 
-## src/platform/local_api.rs
+## src/platform/linux/local_api/service.rs
 
 pc-local-api-prostir-is-quitting = Prostir is quitting
 

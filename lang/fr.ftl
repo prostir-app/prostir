@@ -307,7 +307,7 @@ pc-windows-no-screenshots-yet = Les captures d'écran ne sont pas encore disponi
 pc-windows-no-system-holds-the-sockets = Sous Windows, aucun service système ne garde les sockets de Prostir
 pc-windows-the-watcher-does-not-run-yet = Le surveillant des sockets ne fonctionne pas encore sous Windows
 
-## src/platform/local_api.rs
+## src/platform/linux/local_api/service.rs
 
 pc-local-api-prostir-is-quitting = Prostir se ferme
 
