@@ -21,7 +21,7 @@ use log::{debug, warn};
 
 use crate::events::{Accepted, Event, EventSink};
 use crate::pairing;
-use crate::platform::sockets::{self, Waker};
+use crate::platform::sockets::{self, Wake as _, Waker};
 
 /// Connections set up at once, at most: more are closed at once, so a peer opening
 /// connection after connection cannot make the PC start threads without end.

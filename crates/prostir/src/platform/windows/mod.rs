@@ -8,17 +8,20 @@
 
 pub mod audio;
 pub mod local_api;
-pub mod sockets;
+mod sockets;
 mod system;
 pub mod watcher;
 
-use std::net::Ipv4Addr;
+use std::io;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::Duration;
 
 use anyhow::Result;
 
 use crate::i18n;
+use crate::platform::sockets::Sockets;
 use crate::platform::{Desktop, GpuDevices, Unusable};
 
 pub use system::{
@@ -85,7 +88,7 @@ impl crate::platform::Os for Os {
         system::launch_context()
     }
 
-    fn start_detached(command: Command) -> std::io::Result<Child> {
+    fn start_detached(command: Command) -> io::Result<Child> {
         system::start_detached(command)
     }
 
@@ -103,6 +106,37 @@ impl crate::platform::Os for Os {
 
     fn usb_waiting() -> bool {
         system::usb_waiting()
+    }
+
+    type Waker = sockets::Waker;
+    type Woken = sockets::Woken;
+
+    fn take_sockets() -> Result<Option<Sockets>> {
+        sockets::take()
+    }
+
+    fn open_sockets(port: u16, discovery: Option<u16>) -> Result<Sockets> {
+        sockets::open(port, discovery)
+    }
+
+    fn waker() -> io::Result<(Self::Waker, Self::Woken)> {
+        sockets::waker()
+    }
+
+    fn connection_or_wake(listener: &TcpListener, woken: &Self::Woken) -> io::Result<bool> {
+        sockets::connection_or_wake(listener, woken)
+    }
+
+    fn hung_up(socket: &TcpStream) -> bool {
+        sockets::hung_up(socket)
+    }
+
+    fn hang_up_or_wake(
+        socket: &TcpStream,
+        woken: &Self::Woken,
+        timeout: Duration,
+    ) -> io::Result<bool> {
+        sockets::hang_up_or_wake(socket, woken, timeout)
     }
 }
 

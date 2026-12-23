@@ -18,13 +18,16 @@ pub mod tray;
 mod usb;
 mod wlroots;
 
-use std::net::Ipv4Addr;
+use std::io;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::platform::process;
+use crate::platform::sockets::Sockets;
+use crate::platform::{linux_sockets, process};
 
 pub use desktop::connect;
 pub use system::{run, run_until, serving, single_instance, watcher};
@@ -89,7 +92,7 @@ impl crate::platform::Os for Os {
         process::launch_context()
     }
 
-    fn start_detached(command: Command) -> std::io::Result<Child> {
+    fn start_detached(command: Command) -> io::Result<Child> {
         process::start_detached(command)
     }
 
@@ -107,6 +110,37 @@ impl crate::platform::Os for Os {
 
     fn usb_waiting() -> bool {
         usb::usb_waiting()
+    }
+
+    type Waker = linux_sockets::Waker;
+    type Woken = linux_sockets::Woken;
+
+    fn take_sockets() -> Result<Option<Sockets>> {
+        linux_sockets::take()
+    }
+
+    fn open_sockets(port: u16, discovery: Option<u16>) -> Result<Sockets> {
+        linux_sockets::open(port, discovery)
+    }
+
+    fn waker() -> io::Result<(Self::Waker, Self::Woken)> {
+        linux_sockets::waker()
+    }
+
+    fn connection_or_wake(listener: &TcpListener, woken: &Self::Woken) -> io::Result<bool> {
+        linux_sockets::connection_or_wake(listener, woken)
+    }
+
+    fn hung_up(socket: &TcpStream) -> bool {
+        linux_sockets::hung_up(socket)
+    }
+
+    fn hang_up_or_wake(
+        socket: &TcpStream,
+        woken: &Self::Woken,
+        timeout: Duration,
+    ) -> io::Result<bool> {
+        linux_sockets::hang_up_or_wake(socket, woken, timeout)
     }
 }
 

@@ -9,11 +9,36 @@
 //! `platform/`. So a signature changed for one operating system does not build there
 //! until it is changed here, and then no other builds until it follows.
 
-use std::net::Ipv4Addr;
+use std::io;
+use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::Duration;
 
 use anyhow::Result;
+
+/// The sockets of the PC.
+pub struct Sockets {
+    /// Where connections come.
+    pub tcp: TcpListener,
+    /// Where discovery queries come; none with `--no-discovery`.
+    pub udp: Option<UdpSocket>,
+    /// A connection accepted already (by the light phase): set up before the rest.
+    pub first: Option<TcpStream>,
+}
+
+impl Sockets {
+    /// The TCP port connections come to.
+    pub fn port(&self) -> u16 {
+        self.tcp.local_addr().map_or(0, |a| a.port())
+    }
+}
+
+/// What wakes a thread asleep on a socket ([`Os::Waker`]).
+pub trait Wake {
+    /// Wakes the thread, now or as it next waits.
+    fn wake(&mut self);
+}
 
 /// What an operating system gives the program, the same functions from each.
 pub trait Os {
@@ -68,7 +93,7 @@ pub trait Os {
     fn launch_context() -> crate::login::Started;
 
     /// Starts `command` apart from this terminal, whose closing does not end it.
-    fn start_detached(command: Command) -> std::io::Result<Child>;
+    fn start_detached(command: Command) -> io::Result<Child>;
 
     /// Ends the process at once, without the exit handlers of the libraries it loaded:
     /// for a thread left inside one of them (a probe of an encoder that hangs in its
@@ -85,4 +110,44 @@ pub trait Os {
 
     /// Whether a headset on USB waits for its `adb reverse` now.
     fn usb_waiting() -> bool;
+
+    // The sockets a headset reaches the PC through.
+
+    /// Wakes a thread asleep in [`Os::connection_or_wake`] or [`Os::hang_up_or_wake`],
+    /// from another thread.
+    type Waker: Wake + Send + 'static;
+
+    /// What the sleeping thread watches besides its socket: the other end of a
+    /// [`Os::Waker`].
+    type Woken: Send + 'static;
+
+    /// The sockets passed to this process from outside, if they were (by what holds
+    /// them while the full program does not run).
+    ///
+    /// Called before any thread starts: it may change the environment.
+    fn take_sockets() -> Result<Option<Sockets>>;
+
+    /// Opens the sockets here: TCP on `port`, and UDP on `discovery` (none: no
+    /// discovery). Port 0 lets the system pick (the tests).
+    fn open_sockets(port: u16, discovery: Option<u16>) -> Result<Sockets>;
+
+    /// A [`Os::Waker`] and what it wakes.
+    fn waker() -> io::Result<(Self::Waker, Self::Woken)>;
+
+    /// Sleeps until a connection waits on `listener` (`true`) or `woken`'s waker woke
+    /// it (`false`).
+    fn connection_or_wake(listener: &TcpListener, woken: &Self::Woken) -> io::Result<bool>;
+
+    /// Whether the peer of `socket` closed its end, or the connection broke: looked at
+    /// without waiting and without reading what it sent.
+    fn hung_up(socket: &TcpStream) -> bool;
+
+    /// Sleeps until the peer of `socket` closes its end or the connection breaks
+    /// (`true`), or `woken`'s waker wakes it or is dropped, or `timeout` passes
+    /// (`false`), without reading what the peer sent.
+    fn hang_up_or_wake(
+        socket: &TcpStream,
+        woken: &Self::Woken,
+        timeout: Duration,
+    ) -> io::Result<bool>;
 }

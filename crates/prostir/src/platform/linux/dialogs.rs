@@ -133,7 +133,7 @@ impl Notice {
 
     /// Sleeps until [`Self::fd`] is readable (`true`), at most `limit`.
     pub fn wait(&self, limit: Duration) -> bool {
-        crate::platform::sockets::readable(&[self.fd()], Some(limit)).is_ok_and(|r| r[0])
+        crate::platform::linux_sockets::readable(&[self.fd()], Some(limit)).is_ok_and(|r| r[0])
     }
 
     /// Once [`Self::fd`] is readable: which button was pressed, or that the notice

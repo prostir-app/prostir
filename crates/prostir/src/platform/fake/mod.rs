@@ -49,13 +49,16 @@ mod screen;
 pub mod sound_source;
 pub mod tray;
 
-use std::net::Ipv4Addr;
+use std::io;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use super::process;
+use super::sockets::Sockets;
+use super::{linux_sockets, process};
 
 pub use desktop::connect;
 
@@ -104,7 +107,7 @@ impl crate::platform::Os for Os {
                 .open(&path)
             {
                 Ok(_) => return Ok(path),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e.into()),
             }
         }
@@ -151,7 +154,7 @@ impl crate::platform::Os for Os {
         process::launch_context()
     }
 
-    fn start_detached(command: Command) -> std::io::Result<Child> {
+    fn start_detached(command: Command) -> io::Result<Child> {
         process::start_detached(command)
     }
 
@@ -168,6 +171,37 @@ impl crate::platform::Os for Os {
     /// No headset waits on USB.
     fn usb_waiting() -> bool {
         false
+    }
+
+    type Waker = linux_sockets::Waker;
+    type Woken = linux_sockets::Woken;
+
+    fn take_sockets() -> Result<Option<Sockets>> {
+        linux_sockets::take()
+    }
+
+    fn open_sockets(port: u16, discovery: Option<u16>) -> Result<Sockets> {
+        linux_sockets::open(port, discovery)
+    }
+
+    fn waker() -> io::Result<(Self::Waker, Self::Woken)> {
+        linux_sockets::waker()
+    }
+
+    fn connection_or_wake(listener: &TcpListener, woken: &Self::Woken) -> io::Result<bool> {
+        linux_sockets::connection_or_wake(listener, woken)
+    }
+
+    fn hung_up(socket: &TcpStream) -> bool {
+        linux_sockets::hung_up(socket)
+    }
+
+    fn hang_up_or_wake(
+        socket: &TcpStream,
+        woken: &Self::Woken,
+        timeout: Duration,
+    ) -> io::Result<bool> {
+        linux_sockets::hang_up_or_wake(socket, woken, timeout)
     }
 }
 
@@ -217,11 +251,10 @@ pub fn watcher() -> Option<u32> {
 
 /// Calls of the desktop that hang the next time they are made, and for how long (a
 /// test writes `hang make 20` to `$XDG_RUNTIME_DIR/fake-desktop`, see `desktop.rs`).
-static HANGS: std::sync::Mutex<Vec<(String, std::time::Duration)>> =
-    std::sync::Mutex::new(Vec::new());
+static HANGS: std::sync::Mutex<Vec<(String, Duration)>> = std::sync::Mutex::new(Vec::new());
 
 /// The next call at `point` (`make`, `place`, `encoder-stop`) hangs for `long`.
-fn hang_next(point: &str, long: std::time::Duration) {
+fn hang_next(point: &str, long: Duration) {
     HANGS.lock().unwrap().push((point.to_owned(), long));
 }
 
@@ -280,7 +313,7 @@ pub fn encoder_stops() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    std::thread::sleep(std::time::Duration::from_millis(ms));
+    std::thread::sleep(Duration::from_millis(ms));
 }
 
 /// Calls `on_text` with what a test writes to `$XDG_RUNTIME_DIR/NAME`, on a thread
@@ -343,7 +376,7 @@ fn watch_file(name: &'static str, on_text: impl Fn(String) -> bool + Send + 'sta
                 let n =
                     unsafe { libc::read(inotify.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
                 if n < 0 {
-                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                         continue;
                     }
                     return;

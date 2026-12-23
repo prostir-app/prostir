@@ -196,6 +196,31 @@ doors! {
     fn usb_waiting() -> bool = usb_waiting;
 }
 
+/// The sockets a headset reaches the PC through.
+pub mod sockets {
+    use std::io;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    use anyhow::Result;
+
+    use super::{Here, Os};
+
+    pub use super::os::{Sockets, Wake};
+
+    pub type Waker = <Here as Os>::Waker;
+    pub type Woken = <Here as Os>::Woken;
+
+    doors! {
+        fn take() -> Result<Option<Sockets>> = take_sockets;
+        fn open(port: u16, discovery: Option<u16>) -> Result<Sockets> = open_sockets;
+        fn waker() -> io::Result<(Waker, Woken)> = waker;
+        fn connection_or_wake(listener: &TcpListener, woken: &Woken) -> io::Result<bool> = connection_or_wake;
+        fn hung_up(socket: &TcpStream) -> bool = hung_up;
+        fn hang_up_or_wake(socket: &TcpStream, woken: &Woken, timeout: Duration) -> io::Result<bool> = hang_up_or_wake;
+    }
+}
+
 // The connection to the headset, the same with the fake desktop as with a real one.
 mod net;
 pub use net::*;
@@ -219,11 +244,11 @@ pub fn quit_by() -> Option<std::time::Instant> {
     None
 }
 
-// The sockets a headset reaches the PC through, opened here or passed from outside
-// (systemd, the sockets' watcher), the same with the fake desktop as with a real one.
+// The sockets of Linux, opened here or passed from outside (systemd, the sockets'
+// watcher), the same with the fake desktop as with a real one.
 #[cfg(target_os = "linux")]
 #[path = "linux/sockets.rs"]
-pub mod sockets;
+mod linux_sockets;
 
 // The sockets' watcher, which holds them while the full program does not run (the
 // rules of when it starts it are `crate::wake`'s).
