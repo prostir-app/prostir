@@ -312,11 +312,15 @@ They recover from poisoning.
 `crate::platform`. Per desktop: the traits of `platform/contract.rs` (`Desktop`,
 `Output`, `Windows`, `WindowList`, `Pointer`, `CursorSource`, `OpenInput`, `Injector`),
 picked once per session by `platform::connect` and held as `Box<dyn Desktop>`. Per
-build (one OS): one trait, `platform::Os`, implemented once per OS (`linux`, `windows`,
-`fake`), so every build checks every signature (the tray, audio, autostart, dialogs,
-the sockets and their watcher, `adb reverse`, ...); what is POSIX and not Linux (signals,
-locks, processes) lives in `platform/posix`. `platform/fake/` is the smallest complete
-platform, built with the `fake-desktop` feature for the end-to-end tests.
+build (one OS): one trait, `platform::Os` (`platform/os.rs`), implemented once per OS
+(`linux::Os`, `windows::Os`, `fake::Os`) with static dispatch, so every build checks
+every signature: the system (places of files, names and addresses, processes, `adb
+reverse`), the sockets, the lock, signals, sound and the tray. The core calls it through
+the functions of `platform/mod.rs`, never an implementation directly. Autostart, dialogs,
+notifications, the local API's transport and the sockets' watcher are not in the trait
+yet: each OS's module exports them with the same names. What is POSIX and not Linux
+(signals, locks, processes) lives in `platform/posix`. `platform/fake/` is the smallest
+complete platform, built with the `fake-desktop` feature for the end-to-end tests.
 
 **Processes.** `prostir` opens the window; `prostir serve` is the service; when no
 headset needs it, the sockets wait with systemd's `prostir.socket` or the platform's
@@ -397,9 +401,9 @@ the pixels-per-degree table only).
 
 **Adding a desktop**: see the checklist in section 12. **Adding an OS**: create
 `platform/<os>/` with a type that implements `platform::Os` (the compiler refuses the
-build until every function exists), select it with `cfg` in `platform/mod.rs`, and fill
-the parts one by one; what is POSIX and not specific to one OS lives in
-`platform/posix`, which a Unix OS shares. On the headset, a new runtime or vendor
+build until every function exists) and the items not in the trait yet, select it with
+`cfg` in `platform/mod.rs`, and fill the parts one by one; what is POSIX and not specific
+to one OS lives in `platform/posix`, which a Unix OS shares. On the headset, a new runtime or vendor
 extension goes into `platform/` and shows up only as fields of `Caps`.
 
 ## 6. Protocol rules

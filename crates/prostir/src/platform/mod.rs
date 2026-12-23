@@ -11,14 +11,20 @@
 //! implementation per desktop, picked once when a session starts ([`connect`]), and
 //! the core holds it as a `Box<dyn Desktop>`. Everything else of the platform has one
 //! implementation per build: each operating system has a module of its own (`linux/`,
-//! picked with `cfg`) whose public items are re-exported here, so the core writes
-//! `platform::tray::spawn` and never names the OS.
+//! picked with `cfg`), and the core never names it.
+//!
+//! What the core asks of the operating system is one trait, [`Os`] (`os.rs`), which
+//! `linux::Os`, `windows::Os` and `fake::Os` implement, so every build checks every
+//! signature. The core calls it through the functions here (see `doors!`), which are
+//! made for the implementation built (`Here`): `platform::hostname()`. The groups not
+//! in the trait yet (`connect`, `autostart`, `notifications`, `dialogs`, `local_api`
+//! and `watcher`) are public items of the operating system's module, re-exported here.
 //!
 //! # A new operating system (Windows)
 //!
-//! `platform/windows/` is selected below next to `linux`; it provides what
-//! `linux/mod.rs` exports, with the same names and signatures (a skeleton for now,
-//! whose parts do nothing yet):
+//! `platform/windows/` is selected below next to `linux`; it implements [`Os`] and
+//! provides the other items `linux/mod.rs` exports, with the same names and signatures
+//! (a skeleton for now, whose parts do nothing yet):
 //!
 //! - `connect`: the desktop, as a [`Desktop`] with its [`Output`]s, [`Windows`] and
 //!   [`Pointer`]: making and removing virtual monitors, showing the PC's own displays,
@@ -72,15 +78,16 @@
 //! The network belongs to the operating system, not to the desktop: `net.rs` holds
 //! it for every desktop, the fake one too, with a part for each operating system. So
 //! does the PC's Wi-Fi (`wifi.rs`). What every Unix platform shares is under
-//! `cfg(unix)`: signals, the lock file and processes in `posix/`; the sockets in
-//! systemd's way and their watcher in modules of their own here, since they also hold
-//! what only Linux has.
+//! `cfg(unix)`: signals, the lock file and processes in `posix/`, and the sockets'
+//! watcher in a module of its own here.
 //!
-//! The D-Bus local API and the `pactl` sound modules are files in `linux/`, but are
-//! declared here by path: the fake desktop uses them too, and it is built without the
-//! `linux` module.
+//! The sockets in systemd's way, the D-Bus local API and the `pactl` sound modules are
+//! files in `linux/`, but are declared here by path: the fake desktop uses them too, and
+//! it is built without the `linux` module.
 //!
 //! The compiler checks the list: the core does not build until everything is there.
+//! For what is in [`Os`] it checks the signatures too, in every build; a mismatch in
+//! the rest shows only where the core's call does not fit.
 //! `fake/` is the smallest complete example: a desktop that exists only in memory,
 //! which the end-to-end tests build in place of the real platform.
 //!

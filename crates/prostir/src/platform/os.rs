@@ -3,7 +3,7 @@
 //! (`linux::Os`, `windows::Os`, and `fake::Os` for the end-to-end tests); a build has
 //! one of them, picked with `cfg` in `platform/mod.rs`, so calls are plain static ones.
 //!
-//! The trait is the only place that says the signatures. The core never reaches an
+//! The trait decides the signatures. The core never reaches an
 //! implementation past it: `platform/mod.rs` gives the core functions that call the
 //! trait's, and the functions the implementations are made of are private to
 //! `platform/`. So a signature changed for one operating system does not build there
