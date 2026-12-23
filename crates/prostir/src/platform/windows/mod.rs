@@ -6,7 +6,7 @@
 //! virtual monitors' driver, CCD, DDA, WASAPI, `SendInput`, the named pipe, the
 //! sockets' watcher on `WSAEventSelect`); each step fills one part in.
 
-pub mod audio;
+mod audio;
 pub mod local_api;
 mod sockets;
 mod system;
@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use crate::events::EventSink;
 use crate::i18n;
 use crate::platform::sockets::Sockets;
 use crate::platform::{Desktop, GpuDevices, Unusable};
@@ -172,6 +173,20 @@ impl crate::platform::Os for Os {
     fn wake_watcher() -> bool {
         system::wake_watcher()
     }
+
+    type AudioOut = audio::AudioOut;
+    type MicIn = audio::MicIn;
+    type SinkVolume = audio::SinkVolume;
+    type SoundWatcher = audio::Watcher;
+    type SoundSource = sound_source::Watcher;
+
+    fn watch_sound(events: EventSink, generation: u64) -> Option<Self::SoundWatcher> {
+        audio::watch(events, generation)
+    }
+
+    fn prepare_sound() {
+        audio::prepare();
+    }
 }
 
 /// The desktop: not supported yet, said in the person's language.
@@ -183,19 +198,20 @@ pub fn connect(_gpu: &GpuDevices) -> Result<Box<dyn Desktop>> {
 }
 
 /// The app whose window plays sound: not followed yet.
-pub mod sound_source {
+mod sound_source {
     use std::sync::Arc;
 
+    use crate::platform::sound::FollowsSound;
     use crate::platform::{OutputKey, WindowList};
 
     pub struct Watcher;
 
-    impl Watcher {
-        pub fn start(_windows: Option<Arc<dyn WindowList>>) -> Self {
+    impl FollowsSound for Watcher {
+        fn start(_windows: Option<Arc<dyn WindowList>>) -> Self {
             Self
         }
 
-        pub fn output(&self) -> Option<OutputKey> {
+        fn output(&self) -> Option<OutputKey> {
             None
         }
     }

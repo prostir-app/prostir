@@ -1,6 +1,6 @@
 //! Linux: KDE Plasma, GNOME, Hyprland or Sway, picked at run time.
 
-pub mod audio;
+mod audio;
 pub mod autostart;
 mod desktop;
 pub mod dialogs;
@@ -11,7 +11,7 @@ mod kde;
 pub mod notifications;
 mod pipewire;
 mod screenshot;
-pub mod sound_source;
+mod sound_source;
 mod sway;
 mod system;
 pub mod tray;
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use crate::events::EventSink;
 use crate::platform::sockets::Sockets;
 use crate::platform::{linux_sockets, lock, process, signals};
 
@@ -178,6 +179,20 @@ impl crate::platform::Os for Os {
 
     fn wake_watcher() -> bool {
         process::wake_watcher()
+    }
+
+    type AudioOut = audio::AudioOut;
+    type MicIn = audio::MicIn;
+    type SinkVolume = audio::SinkVolume;
+    type SoundWatcher = audio::Watcher;
+    type SoundSource = sound_source::Watcher;
+
+    fn watch_sound(events: EventSink, generation: u64) -> Option<Self::SoundWatcher> {
+        audio::watch(events, generation)
+    }
+
+    fn prepare_sound() {
+        audio::prepare();
     }
 }
 

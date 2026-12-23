@@ -30,6 +30,7 @@ use crate::displays::Displays;
 use crate::events::{Event, EventSink, Quota, SessionId};
 use crate::input::route::{InputRoute, Places, Route};
 use crate::platform::audio::SinkVolume;
+use crate::platform::sound::{DeviceVolume as _, FollowsSound as _};
 use crate::platform::{notifications, sound_source};
 use crate::screen::ScreenId;
 use crate::store::Store;

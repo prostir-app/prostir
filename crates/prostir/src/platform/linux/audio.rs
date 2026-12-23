@@ -22,7 +22,7 @@ use crate::events::EventSink;
 use crate::platform::process::spawn_tied;
 use crate::platform::pulse::{self, MIC, Pactl, SINK, TIMEOUT, pactl, state_in};
 use crate::platform::run;
-use crate::platform::sound::{OutputDevice, Route};
+use crate::platform::sound::{HeadsetMic, OutputDevice, Route, SoundToHeadset};
 
 pub use crate::platform::pulse::SinkVolume;
 pub use crate::platform::sound_events::Watcher;
@@ -182,16 +182,6 @@ pub struct AudioOut {
 }
 
 impl AudioOut {
-    /// `on_sound` gets each slice of PC sound (raw PCM) as it is captured.
-    pub fn start(on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Result<Self> {
-        Self::start_as(
-            SINK,
-            crate::i18n::t("pc-audio-prostir-headset"),
-            true,
-            on_sound,
-        )
-    }
-
     /// The sound device `name`; with `make_default`, the PC's default output (and the
     /// old default comes back when it goes).
     fn start_as(
@@ -282,11 +272,23 @@ impl AudioOut {
             _sink: sink,
         })
     }
+}
+
+impl SoundToHeadset for AudioOut {
+    /// `on_sound` gets each slice of PC sound (raw PCM) as it is captured.
+    fn start(on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Result<Self> {
+        Self::start_as(
+            SINK,
+            crate::i18n::t("pc-audio-prostir-headset"),
+            true,
+            on_sound,
+        )
+    }
 
     /// Whether the sound still reaches the headset: the capture runs, from the
     /// headset's device. Looked at now and then: when the sound system goes away
     /// nothing else tells (see `worker/sound.rs`).
-    pub fn alive(&self) -> bool {
+    fn alive(&self) -> bool {
         if self.failed.load(Ordering::Relaxed) {
             return false;
         }
@@ -294,16 +296,14 @@ impl AudioOut {
         let now = self.capture.property::<Option<String>>("current-device");
         now.is_none_or(|d| d.is_empty() || d == self.monitor)
     }
-}
 
-impl AudioOut {
     /// Where the sound plays: only in the headset, its device being the default.
-    pub fn route(&self) -> Route {
+    fn route(&self) -> Route {
         Route::HeadsetOnly
     }
 
     /// The device the sound is captured from (its monitor, before its volume).
-    pub fn device(&self) -> OutputDevice {
+    fn device(&self) -> OutputDevice {
         OutputDevice(SINK.into())
     }
 }
@@ -357,10 +357,6 @@ pub struct MicIn {
 }
 
 impl MicIn {
-    pub fn start() -> Result<Self> {
-        Self::start_as(MIC, MIC_FEED, true)
-    }
-
     /// `make_default`: the microphone becomes the PC's default input (and the old
     /// default comes back when it goes).
     fn start_as(mic: &str, feed: &str, make_default: bool) -> Result<Self> {
@@ -396,12 +392,18 @@ impl MicIn {
             previous_default: Mutex::new(previous_default),
         })
     }
+}
+
+impl HeadsetMic for MicIn {
+    fn start() -> Result<Self> {
+        Self::start_as(MIC, MIC_FEED, true)
+    }
 
     /// Whether the microphone is still there: its `pw-loopback` runs. PipeWire removes
     /// its devices when it ends, and it ends when the sound system goes away or one of
     /// its devices is removed, so it runs exactly while the microphone is there.
     /// Looked at now and then: nothing else tells (see `worker/sound.rs`).
-    pub fn alive(&self) -> bool {
+    fn alive(&self) -> bool {
         self.loopback
             .lock()
             .unwrap()
@@ -413,7 +415,7 @@ impl MicIn {
     /// was, the loopback stopped); what is left to do when the last share goes is
     /// nothing. The sound thread closes one that broke, so the control loop's share
     /// runs nothing of this.
-    pub fn close(&self) {
+    fn close(&self) {
         let previous = self.previous_default.lock().unwrap().take();
         if let Some(prev) = previous
             && pactl(&["get-default-source"]).as_deref() == Some(self.mic.as_str())
@@ -431,7 +433,7 @@ impl MicIn {
 
     /// Plays a slice of the headset's microphone into the PC microphone, if an app
     /// records; dropped otherwise.
-    pub fn push(&self, pcm: &[u8]) {
+    fn push(&self, pcm: &[u8]) {
         let mut feed = self.feed.lock().unwrap();
         if let Some(f) = feed.as_mut()
             && !f.write(pcm)
@@ -448,7 +450,7 @@ impl MicIn {
     ///
     /// The headset's sound keeps coming meanwhile ([`MicIn::push`], from another
     /// thread): the way in is made without holding it up, and only put in place then.
-    pub fn set_recording(&self, on: bool) {
+    fn set_recording(&self, on: bool) {
         if !on {
             let old = self.feed.lock().unwrap().take();
             drop(old);
@@ -951,7 +953,7 @@ mod sound_harness {
 
     use super::*;
     use crate::events::Event;
-    use crate::platform::sound::SoundEvent;
+    use crate::platform::sound::{DeviceVolume as _, SoundEvent};
 
     /// The watcher's thread in this process, and how often it went to sleep and woke.
     fn watcher_wakeups() -> Option<(u32, u64)> {

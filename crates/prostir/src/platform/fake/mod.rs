@@ -39,14 +39,14 @@
 //! helpers only the Linux platform calls itself (`audio::restore_after_crash`) are
 //! left out.
 
-pub mod audio;
+mod audio;
 pub mod autostart;
 mod desktop;
 pub mod dialogs;
 mod input;
 pub mod notifications;
 mod screen;
-pub mod sound_source;
+mod sound_source;
 pub mod tray;
 
 use std::io;
@@ -59,6 +59,7 @@ use anyhow::{Context, Result};
 
 use super::sockets::Sockets;
 use super::{linux_sockets, lock, process, signals};
+use crate::events::EventSink;
 
 pub use desktop::connect;
 
@@ -255,6 +256,20 @@ impl crate::platform::Os for Os {
 
     fn wake_watcher() -> bool {
         process::wake_watcher()
+    }
+
+    type AudioOut = audio::AudioOut;
+    type MicIn = audio::MicIn;
+    type SinkVolume = audio::SinkVolume;
+    type SoundWatcher = audio::Watcher;
+    type SoundSource = sound_source::Watcher;
+
+    fn watch_sound(events: EventSink, generation: u64) -> Option<Self::SoundWatcher> {
+        audio::watch(events, generation)
+    }
+
+    fn prepare_sound() {
+        audio::prepare();
     }
 }
 

@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use super::sound::{DeviceVolume, FollowsSound, HeadsetMic, SoundToHeadset};
+use crate::events::EventSink;
+
 /// The sockets of the PC.
 pub struct Sockets {
     /// Where connections come.
@@ -189,4 +192,31 @@ pub trait Os {
     /// Wakes the sockets' watcher of this user for the settings window: whether one runs
     /// and was told.
     fn wake_watcher() -> bool;
+
+    // Sound: the devices and what the sound system says of them (see `sound.rs`).
+
+    /// The PC's sound to the headset. Made, looked at and dropped on threads of their
+    /// own, each with a time limit.
+    type AudioOut: SoundToHeadset + Send + 'static;
+
+    /// The headset's microphone as the PC's, shared by the control loop, the sessions'
+    /// readers and the sound thread.
+    type MicIn: HeadsetMic + Send + Sync + 'static;
+
+    /// The level of the headset's device, read and set.
+    type SinkVolume: DeviceVolume;
+
+    /// Follows the sound system's changes; dropped, it stops.
+    type SoundWatcher;
+
+    /// Follows which app's window plays sound.
+    type SoundSource: FollowsSound;
+
+    /// Follows the sound system while Prostir's devices exist (the headset's output
+    /// device and the headset microphone): their changes go to `events`, its end as
+    /// `generation`'s. None where it cannot be followed.
+    fn watch_sound(events: EventSink, generation: u64) -> Option<Self::SoundWatcher>;
+
+    /// Finds out, off the control loop, whether the PC can share its volume.
+    fn prepare_sound();
 }

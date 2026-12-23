@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::platform::audio;
-use crate::platform::linux::{hyprland, sway};
+use crate::platform::linux::{audio, hyprland, sway};
 use crate::platform::lock;
 
 /// Whether the laptop lid is open (true on machines without a lid).

@@ -237,6 +237,27 @@ doors! {
     fn wake_watcher() -> bool = wake_watcher;
 }
 
+/// The sound system: the PC's sound to the headset, its microphone and its volume.
+pub mod audio {
+    use super::{Here, Os};
+    use crate::events::EventSink;
+
+    pub type AudioOut = <Here as Os>::AudioOut;
+    pub type MicIn = <Here as Os>::MicIn;
+    pub type SinkVolume = <Here as Os>::SinkVolume;
+    pub type Watcher = <Here as Os>::SoundWatcher;
+
+    doors! {
+        fn watch(events: EventSink, generation: u64) -> Option<Watcher> = watch_sound;
+        fn prepare() = prepare_sound;
+    }
+}
+
+/// The output whose window plays sound.
+pub mod sound_source {
+    pub type Watcher = <super::Here as super::Os>::SoundSource;
+}
+
 // The connection to the headset, the same with the fake desktop as with a real one.
 mod net;
 pub use net::*;

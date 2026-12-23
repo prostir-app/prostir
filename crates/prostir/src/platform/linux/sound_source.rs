@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::platform::sound::FollowsSound;
 use crate::platform::{AppWindow, OutputKey, WindowList, run};
 use chooser::{Chooser, Playing};
 
@@ -22,10 +23,10 @@ pub struct Watcher {
     found: Arc<Mutex<Option<OutputKey>>>,
 }
 
-impl Watcher {
+impl FollowsSound for Watcher {
     /// Looks with `windows`, the desktop's list of windows, while the desktop keeps it;
     /// without one (a desktop with no windows), nothing is ever found.
-    pub fn start(windows: Option<Arc<dyn WindowList>>) -> Self {
+    fn start(windows: Option<Arc<dyn WindowList>>) -> Self {
         let on = Arc::new(AtomicBool::new(true));
         let found = Arc::new(Mutex::new(None));
         let (running, slot) = (on.clone(), found.clone());
@@ -57,7 +58,7 @@ impl Watcher {
     }
 
     /// The output sound comes from, as last found.
-    pub fn output(&self) -> Option<OutputKey> {
+    fn output(&self) -> Option<OutputKey> {
         self.found.lock().unwrap().clone()
     }
 }
