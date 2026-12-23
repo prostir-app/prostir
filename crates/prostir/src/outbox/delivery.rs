@@ -194,15 +194,9 @@ impl Outbox {
 
     /// Frame `f` to this session's headset, as `taking` says it takes it: numbered and
     /// queued in one step, after its start if the headset does not have the stream yet
-    /// (in a new generation). Its bytes are `data`'s: taken if this is the `last`
-    /// headset to get the frame, else a copy.
-    pub fn deliver_frame(
-        &self,
-        f: &FrameOut<'_>,
-        taking: Taking,
-        data: &mut Option<FrameBytes>,
-        last: bool,
-    ) -> Delivered {
+    /// (in a new generation). It holds `data` until it is sent or dropped, copying
+    /// nothing.
+    pub fn deliver_frame(&self, f: &FrameOut<'_>, taking: Taking, data: &FrameBytes) -> Delivered {
         let mut s = self.lock();
         let (start, takes) = {
             if s.deliveries.cut {
@@ -277,31 +271,9 @@ impl Outbox {
             return Delivered::Waits { began };
         }
         let (generation, seq) = (d.generation, d.seq);
-        let msg = if last {
-            data.take().map(|data| {
-                HostMsg::encode_frame(f.id, generation, seq, f.keyframe, f.pts_us, data)
-            })
-        } else {
-            data.as_ref().map(|data| {
-                HostMsg::Frame {
-                    id: f.id,
-                    generation,
-                    seq,
-                    pts_us: f.pts_us,
-                    keyframe: f.keyframe,
-                    data: data.to_vec(),
-                }
-                .encode()
-            })
-        };
-        // Given whole to another already: never so, as the caller asks the last taker
-        // first (see `StreamSlot::fan_out`). Dropped as a late one would be, were it.
-        let Some(msg) = msg else {
-            d.need_keyframe = true;
-            let began = !std::mem::replace(&mut d.waits_told, true);
-            unlock(s);
-            return Delivered::Waits { began };
-        };
+        // One more reference to the bytes the other headsets get.
+        let data = FrameBytes::clone(data);
+        let msg = HostMsg::encode_frame(f.id, generation, seq, f.keyframe, f.pts_us, data);
         let queued = self.video_locked(&mut s, f.id, f.keyframe, msg);
         let Some(d) = s.deliveries.streams.get_mut(&f.id) else {
             unlock(s);
@@ -326,23 +298,6 @@ impl Outbox {
         };
         unlock(s);
         delivered
-    }
-
-    /// Whether frame `f` would be queued here now (see [`Outbox::deliver_frame`], to a
-    /// headset that is worn and listed it): nothing changes. One whose stream starts
-    /// anew with it (another encoder) is said to take it.
-    pub fn would_take(&self, f: &FrameOut<'_>) -> bool {
-        let s = self.lock();
-        let ds = &s.deliveries;
-        let takes = !ds.cut
-            && ds.streams.get(&f.id).is_none_or(|d| {
-                d.epoch != f.epoch
-                    || (!d.too_big
-                        && (d.announced || f.size.is_some())
-                        && (f.keyframe || !d.need_keyframe))
-            });
-        unlock(s);
-        takes
     }
 
     /// Stream `id` ends for this headset: told so if it has it (`StreamEnd` of the

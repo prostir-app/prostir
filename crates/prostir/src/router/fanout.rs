@@ -289,7 +289,7 @@ impl StreamTx {
         &self,
         pts_us: u64,
         keyframe: bool,
-        data: FrameBytes,
+        data: &FrameBytes,
         timing: Option<FrameTiming>,
     ) -> bool {
         let id = self.id;
@@ -311,7 +311,7 @@ impl StreamTx {
         if keyframe {
             slot.keyframe_at = Some(now);
             if let Some(tx) = slot.snapshot.take() {
-                let _ = tx.try_send(FrameBytes::clone(&data));
+                let _ = tx.try_send(FrameBytes::clone(data));
             }
         }
         let key_now = slot.fan_out(id, pts_us, keyframe, data);
@@ -337,11 +337,12 @@ impl StreamTx {
 
 impl StreamSlot {
     /// A frame of stream `id` to every headset that takes it now (each numbered and
-    /// queued under its own outbox's lock, one after the other); whether to ask the
-    /// encoder for a keyframe at once (a stream without its size yet). The headsets
-    /// that begin to wait for a keyframe with it are left in `waits`: each is told
-    /// once, until a frame is queued for it again or it stops taking the stream.
-    fn fan_out(&mut self, id: ScreenId, pts_us: u64, keyframe: bool, data: FrameBytes) -> bool {
+    /// queued under its own outbox's lock, one after the other, all with the same
+    /// bytes); whether to ask the encoder for a keyframe at once (a stream without its
+    /// size yet). The headsets that begin to wait for a keyframe with it are left in
+    /// `waits`: each is told once, until a frame is queued for it again or it stops
+    /// taking the stream.
+    fn fan_out(&mut self, id: ScreenId, pts_us: u64, keyframe: bool, data: &FrameBytes) -> bool {
         self.last_frames = [Some(Instant::now()), self.last_frames[0]];
         let mut waits = std::mem::take(&mut self.waits);
         waits.clear();
@@ -355,32 +356,6 @@ impl StreamSlot {
             name: &self.name,
             since: self.since,
         };
-        let taking = |route: &super::Route| Taking {
-            worn: route.worn,
-            listed: route.worn && route.published.contains(&id),
-        };
-        let fits = |session| !self.too_big_for.contains(&session);
-        // The last headset that takes the frame gets it as it is, the others a copy.
-        // With more than one that may, each from the end is asked whether it would, up
-        // to the first that would. Meanwhile a headset can only stop taking it (its
-        // outbox drops a late frame, its session ends), never begin: the one asked
-        // gets the frame whole, or nobody does and the copies were all there was.
-        let mut may = self
-            .routes
-            .iter()
-            .filter(|(session, route)| taking(route).listed && fits(*session));
-        let last_taker = match (may.next(), may.next()) {
-            (None, _) => None,
-            (Some((session, _)), None) => Some(session),
-            (Some(_), Some(_)) => self
-                .routes
-                .iter()
-                .rev()
-                .filter(|(session, route)| taking(route).listed && fits(*session))
-                .find(|(_, route)| route.tx.would_take(&frame))
-                .map(|(session, _)| session),
-        };
-        let mut data = Some(data);
         // Asked at once (a stream without its size yet); the headsets that wait for
         // one the control loop asks for.
         let mut key_now = false;
@@ -388,15 +363,19 @@ impl StreamSlot {
             // Nothing of it goes to a headset too small for it, nor changes there; one
             // that is off is marked once (it waits for a fresh picture), then nothing
             // changes there either. Their outboxes are not touched.
-            if !fits(session) || (!route.worn && self.marked_off.contains(&session)) {
+            if self.too_big_for.contains(&session)
+                || (!route.worn && self.marked_off.contains(&session))
+            {
                 continue;
             }
-            let taking = taking(route);
-            let last = last_taker == Some(session);
+            let taking = Taking {
+                worn: route.worn,
+                listed: route.worn && route.published.contains(&id),
+            };
             if !route.worn {
                 self.marked_off.push(session);
             }
-            match route.tx.deliver_frame(&frame, taking, &mut data, last) {
+            match route.tx.deliver_frame(&frame, taking, data) {
                 Delivered::NoSize => key_now = true,
                 // Told once, as it begins to wait.
                 Delivered::Waits { began: true } => waits.push(session),

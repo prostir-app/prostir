@@ -21,7 +21,13 @@
 //! encryption over a connection to a thread of the test. That sender copies each
 //! packet into one buffer made for the connection and seals it into another, so it
 //! takes no memory for a packet and no allocator sees the copy: the two give the same
-//! numbers, and the copy at encryption is not a number of its own.
+//! numbers.
+//!
+//! Copies are counted apart from memory, since one into memory used again takes none:
+//! the socket notes where in memory the data of each packet lies. Data that lies in the
+//! encoder's own bytes was not copied on its way; any other place is a copy, counted
+//! once however many sessions send it ([`Rig::copied`]). So what the socket is handed
+//! is what encryption copies into its record: each frame's bytes once for each session.
 //!
 //! How the counting is kept to the measured part: the allocator of the unit tests
 //! (`alloc_count.rs`) counts on the thread that allocates, and the test reads the
@@ -42,9 +48,11 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::ops::Range;
 use std::sync::Arc;
 
 use prostir_proto::link::{Class, LinkInfo, RecordSender};
+use prostir_proto::packet::FRAGMENT;
 use prostir_proto::state::{Decoder, Gen, HeadsetCaps};
 use prostir_proto::{AUDIO_CHANNELS, AUDIO_RATE, Codec, HostMsg};
 
@@ -87,6 +95,9 @@ struct Socket {
     messages: u64,
     /// Bytes of all packets, their headers too.
     bytes: u64,
+    /// Where the data of each packet of a frame or a slice of sound lay, since
+    /// [`Rig::copied`] looked last.
+    data: Vec<Range<usize>>,
     to: Option<Box<dyn RecordSender>>,
 }
 
@@ -94,6 +105,12 @@ impl RecordSender for Socket {
     fn send(&mut self, lane: u8, class: Class, parts: &[&[u8]]) -> io::Result<()> {
         self.packets += 1;
         self.bytes += parts.iter().map(|p| p.len() as u64).sum::<u64>();
+        // The third part is a piece of the message's data (its fields are the second).
+        // Not a control message's, nor a stream's start, which are small.
+        if let Some(data) = parts.get(2).filter(|data| data.len() > 100) {
+            let at = data.as_ptr_range();
+            self.data.push(at.start as usize..at.end as usize);
+        }
         // The first part is the packet's header: its flags, then its lane.
         if parts
             .first()
@@ -166,7 +183,10 @@ impl Rig {
             .map(|_| Session {
                 outbox: Arc::new(Outbox::default()),
                 lanes: Lanes::default(),
-                socket: Socket::default(),
+                socket: Socket {
+                    data: Vec::with_capacity(64),
+                    ..Socket::default()
+                },
             })
             .collect();
         let rig = Self {
@@ -230,6 +250,25 @@ impl Rig {
         }
     }
 
+    /// Bytes of data the sockets got since the last call from elsewhere than `original`
+    /// (what the encoder or the capture made): each place in memory counts once, so a
+    /// copy two sessions share is one copy and a copy for each is two.
+    fn copied(&mut self, original: &Range<usize>) -> u64 {
+        let places: BTreeSet<(usize, usize)> = self
+            .sessions
+            .iter_mut()
+            .flat_map(|s| s.socket.data.drain(..))
+            .filter(|at| !(original.start <= at.start && at.end <= original.end))
+            .map(|at| (at.start, at.end))
+            .collect();
+        places.iter().map(|(start, end)| (end - start) as u64).sum()
+    }
+
+    /// The last session's outbox, for a writer of the test's own on another thread.
+    pub(crate) fn take_session(&mut self) -> Arc<Outbox> {
+        self.sessions.pop().expect("a session is left").outbox
+    }
+
     /// What the sockets got so far: messages and bytes, for each session.
     pub(crate) fn sent(&self) -> Vec<(u64, u64)> {
         self.sessions
@@ -239,28 +278,54 @@ impl Rig {
     }
 }
 
-/// What `count` rounds of `work` allocated, each round with the input `make` made for
-/// it before counting began, and what each session's socket got in them: messages
-/// and bytes.
+/// What a run took and sent.
+struct Counted {
+    taken: Tally,
+    /// Bytes of data copied between the input and the sockets (see [`Rig::copied`]).
+    copied: u64,
+    /// What each session's socket got: messages and bytes.
+    sent: Vec<(u64, u64)>,
+}
+
+/// Where `bytes` lie.
+fn place(bytes: &[u8]) -> Range<usize> {
+    let at = bytes.as_ptr_range();
+    at.start as usize..at.end as usize
+}
+
+/// Where the data of a frame lies.
+fn frame_place((event, _): &(EncoderEvent, usize)) -> Range<usize> {
+    match event {
+        EncoderEvent::Frame { data, .. } => place(data),
+        _ => 0..0,
+    }
+}
+
+/// `count` rounds of `work`, each with the input `make` made for it before counting
+/// began, its data in `original`.
 fn counted<I>(
     rig: &mut Rig,
     count: usize,
     mut make: impl FnMut(&Rig, usize) -> I,
+    original: impl Fn(&I) -> Range<usize>,
     work: impl Fn(&Router, ScreenId, I),
-) -> (Tally, Vec<(u64, u64)>) {
+) -> Counted {
     let sent_before = rig.sent();
+    let mut copied = 0;
     let mut total = Tally {
         allocations: 0,
         bytes: 0,
     };
     for n in 0..count {
         let input = make(rig, n);
+        let original = original(&input);
         let before = Tally::now();
         work(&rig.router, rig.id, input);
         rig.write();
         let taken = Tally::now().since(before);
         total.allocations += taken.allocations;
         total.bytes += taken.bytes;
+        copied += rig.copied(&original);
     }
     let sent = rig
         .sent()
@@ -268,7 +333,11 @@ fn counted<I>(
         .zip(sent_before)
         .map(|((m, b), (m0, b0))| (m - m0, b - b0))
         .collect();
-    (total, sent)
+    Counted {
+        taken: total,
+        copied,
+        sent,
+    }
 }
 
 /// The most that may be allocated in a run of [`COUNTED`] frames or slices.
@@ -316,17 +385,12 @@ const FRAME_HEADERS: u64 = 0;
 const SENT_MAP_NODES: u64 = 0;
 /// Bytes of the two above, for a session.
 const SMALL_BYTES: u64 = 0;
-/// A copy of a frame's bytes for every session but the last, which takes the frame
-/// itself: `Outbox::deliver_frame`'s `data.clone()`. #386 shares one reference
-/// instead.
-const FRAME_COPIES: u64 = COUNTED as u64;
-
-/// What `sessions` sessions may take for a run of frames.
+/// What `sessions` sessions may take for a run of frames. The frame's bytes are the same
+/// memory for all of them, so a session more adds none.
 fn video_limit(sessions: u64) -> Limit {
-    let copied = sessions - 1;
     Limit {
-        allocations: sessions * (FRAME_HEADERS + SENT_MAP_NODES) + copied * FRAME_COPIES,
-        bytes: sessions * SMALL_BYTES + copied * FRAME_COPIES * FRAME as u64,
+        allocations: sessions * (FRAME_HEADERS + SENT_MAP_NODES),
+        bytes: sessions * SMALL_BYTES,
     }
 }
 
@@ -407,15 +471,30 @@ fn push_video(rig: &mut Rig, retable: bool) {
         }
         (rig.frame(1 + n), 1 + n)
     };
-    let _ = counted(rig, WARM_UP - 1, warm_up, push);
+    let _ = counted(rig, WARM_UP - 1, warm_up, frame_place, push);
     // The numbering goes on, so a keyframe still comes every 60th frame.
-    let (taken, sent) = counted(
+    let Counted {
+        taken,
+        copied,
+        sent,
+    } = counted(
         rig,
         COUNTED,
         |rig, n| (rig.frame(WARM_UP + n), WARM_UP + n),
+        frame_place,
         push,
     );
     assert_delivered("video", &sent, COUNTED, COUNTED * FRAME);
+    println!("video to {sessions} session(s): {copied} bytes copied before encryption");
+    assert_eq!(copied, 0, "every session sends the encoder's own bytes");
+    // What encryption copies into its records: the frame once, and the few bytes of the
+    // headers of the message (26) and of each packet (2).
+    let packets = (FRAME + 26).div_ceil(FRAGMENT);
+    let once = COUNTED * (FRAME + 26 + 2 * packets);
+    assert!(
+        sent.iter().all(|&(_, bytes)| bytes == once as u64),
+        "{sent:?}"
+    );
     within(
         &format!("video to {sessions} session(s)"),
         taken,
@@ -439,8 +518,13 @@ fn play(router: &Router, _: ScreenId, pcm: Vec<u8>) {
 /// Slices of sound pushed to `sessions` sessions.
 fn sound(sessions: u64) {
     let mut rig = Rig::new(sessions);
-    let _ = counted(&mut rig, WARM_UP, loud, play);
-    let (taken, sent) = counted(&mut rig, COUNTED, loud, play);
+    let _ = counted(&mut rig, WARM_UP, loud, |pcm| place(pcm), play);
+    let Counted {
+        taken,
+        copied,
+        sent,
+    } = counted(&mut rig, COUNTED, loud, |pcm| place(pcm), play);
+    println!("sound to {sessions} session(s): {copied} bytes copied before encryption");
     assert_delivered("sound", &sent, COUNTED, COUNTED * SLICE);
     within(
         &format!("sound to {sessions} session(s)"),
@@ -532,10 +616,10 @@ fn video_through_the_encrypting_socket() {
 #[test]
 fn sound_after_a_gap() {
     let mut rig = Rig::new(2);
-    let _ = counted(&mut rig, WARM_UP, loud, play);
+    let _ = counted(&mut rig, WARM_UP, loud, |pcm| place(pcm), play);
     // Silence, enough of it that the router holds the slices back.
-    let _ = counted(&mut rig, 40, |_, _| vec![0; SLICE], play);
-    let (taken, sent) = counted(&mut rig, 1, loud, play);
+    let _ = counted(&mut rig, 40, |_, _| vec![0; SLICE], |pcm| place(pcm), play);
+    let Counted { taken, sent, .. } = counted(&mut rig, 1, loud, |pcm| place(pcm), play);
     // The two slices of silence and the sound, to each session.
     assert_delivered("sound after a gap", &sent, 3, 3 * SLICE);
     println!(

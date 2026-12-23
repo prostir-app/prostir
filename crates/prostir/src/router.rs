@@ -998,7 +998,7 @@ impl Router {
                 keyframe,
                 data,
                 timing,
-            } => stream.frame(pts_us, keyframe, data, timing),
+            } => stream.frame(pts_us, keyframe, &data, timing),
             // Said straight to the desktop's worker, which owns the encoder (see
             // `worker::run::encoders::encoder_sink`): nothing of it is the router's.
             EncoderEvent::Failed(_) | EncoderEvent::SourceLost(_) | EncoderEvent::Unopened(_) => {
