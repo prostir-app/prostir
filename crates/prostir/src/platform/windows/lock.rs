@@ -15,6 +15,9 @@
 //!   wait on it or take it over.
 //! - One that is there already counts only if this user owns it. Any other is refused
 //!   as not ours, and is not taken for a running Prostir.
+//! - Any program of this user passes that check, one of Low integrity (a browser's
+//!   sandbox, say) too: the owner is the user all the same. Such a program can hold the
+//!   mutex and so keep Prostir from starting, which is all it gains.
 //! - What the file says is used for a message and never to signal a process.
 
 use std::io;
@@ -23,6 +26,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use windows_sys::Win32::Foundation::{
@@ -50,6 +54,13 @@ use crate::platform::windows_names as names;
 
 /// What Prostir asks of the mutex: to wait on it, and to read who owns it.
 const RIGHTS: u32 = SYNCHRONIZE | READ_CONTROL;
+
+/// No waiting for the mutex.
+const NOW: Duration = Duration::ZERO;
+
+/// How long taking the lock waits for it: [`Place::holder`] of another process owns the
+/// mutex for a moment to see whether it is free, and that is no running Prostir.
+const A_LOOK: Duration = Duration::from_millis(200);
 
 /// The locks this process holds, by name. A mutex lets the thread that owns it take it
 /// again, and a second taker is to be refused in the same thread too.
@@ -101,7 +112,7 @@ impl Place {
             bail!(Held(Some(std::process::id())));
         }
         let mutex = self.open_or_make()?;
-        if !own(&mutex)? {
+        if !own(&mutex, A_LOOK)? {
             bail!(Held(self.read_holder().map(|(_, pid)| pid)));
         }
         held_here().push(self.name.clone());
@@ -145,10 +156,12 @@ impl Place {
         Ok(mutex)
     }
 
-    /// The role and process id of who holds the lock, as its file says.
+    /// The role and process id of who holds the lock, as its file says, if that process
+    /// is a Prostir: the file may be left of one that was ended.
     fn read_holder(&self) -> Option<(String, u32)> {
         let line = std::fs::read_to_string(self.holder.as_ref()?).ok()?;
-        names::read_holder(&line).map(|(role, pid)| (role.to_owned(), pid))
+        let (role, pid) = names::read_holder(&line)?;
+        is_prostir(pid).then(|| (role.to_owned(), pid))
     }
 
     /// The process that holds the lock as `role`, if a Prostir does.
@@ -162,13 +175,13 @@ impl Place {
                 return None;
             }
             // Taken only to see whether it can be, and let go at once.
-            if own(&mutex).ok()? {
+            if own(&mutex, NOW).ok()? {
                 release(&mutex);
                 return None;
             }
         }
         let (who, pid) = self.read_holder()?;
-        (who == role && is_prostir(pid)).then_some(pid)
+        (who == role).then_some(pid)
     }
 }
 
@@ -233,12 +246,13 @@ fn make(name: &str, rights: &str) -> io::Result<OwnedHandle> {
     handle(unsafe { CreateMutexExW(&raw const attributes, name.as_ptr(), 0, RIGHTS) })
 }
 
-/// Makes this thread the owner of `mutex` if nobody owns it, without waiting; whether
-/// it is now. One whose owner ended without letting go is free: what the lock guards
+/// Makes this thread the owner of `mutex` if nobody owns it or its owner lets go within
+/// `wait`; whether it is now. One whose owner ended without letting go is free: what the lock guards
 /// is only that one runs, and that one does not.
-fn own(mutex: &OwnedHandle) -> io::Result<bool> {
+fn own(mutex: &OwnedHandle, wait: Duration) -> io::Result<bool> {
+    let wait = u32::try_from(wait.as_millis()).map_err(io::Error::other)?;
     // SAFETY: a mutex open with the right to wait on it.
-    match unsafe { WaitForSingleObject(mutex.as_raw_handle(), 0) } {
+    match unsafe { WaitForSingleObject(mutex.as_raw_handle(), wait) } {
         WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(true),
         WAIT_TIMEOUT => Ok(false),
         WAIT_FAILED => Err(io::Error::last_os_error()),
@@ -480,9 +494,47 @@ mod tests {
         let place = place("abandoned");
         let mutex = place.open_or_make().unwrap();
         std::thread::scope(|s| {
-            s.spawn(|| assert!(own(&mutex).unwrap()));
+            // Joined, as the scope alone does not wait for the system's thread to end,
+            // and the mutex is abandoned only then.
+            s.spawn(|| assert!(own(&mutex, NOW).unwrap()))
+                .join()
+                .unwrap();
         });
         drop(place.take("serve").unwrap());
+    }
+
+    /// Another process that only looks whether the lock is free owns it for a moment:
+    /// Prostir starts all the same.
+    #[test]
+    fn a_look_at_the_lock_does_not_stop_a_start() {
+        let place = place("look");
+        let mutex = place.open_or_make().unwrap();
+        let (tell, looks) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                assert!(own(&mutex, NOW).unwrap());
+                tell.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+                release(&mutex);
+            });
+            looks.recv().unwrap();
+            drop(place.take("serve").unwrap());
+        });
+    }
+
+    /// The file of a Prostir that was ended may name what is another program by now.
+    #[test]
+    fn a_process_that_is_no_prostir_is_not_named() {
+        let place = place("stale");
+        let file = place.holder.clone().unwrap();
+        std::fs::write(&file, names::holder_line("serve", 0)).unwrap();
+        assert_eq!(place.read_holder(), None);
+        std::fs::write(&file, names::holder_line("serve", std::process::id())).unwrap();
+        assert_eq!(
+            place.read_holder(),
+            Some(("serve".into(), std::process::id()))
+        );
+        std::fs::remove_file(&file).unwrap();
     }
 
     /// A name taken by another's object stops Prostir and is no running Prostir. The
