@@ -2,7 +2,7 @@
 //! `quit.rs` hears it from the system. Their tests run on every system
 //! (`platform/mod.rs` declares this module for them).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long quitting may take where nothing presses, as after a signal on Linux (see
 /// `platform/posix/signals.rs`): longer than a normal quit takes.
@@ -21,8 +21,9 @@ pub enum Ask {
     ConsoleClosed,
     /// Its hidden window was asked to close (another program, an installer).
     WindowClosed,
-    /// The user signs out, the PC shuts down or restarts, or an installer replaces the
-    /// program's files (the Restart Manager).
+    /// The user signs out, or the PC shuts down or restarts. Perhaps also an installer
+    /// that replaces the program's files (the Restart Manager): to be checked, see
+    /// `quit.rs`.
     SessionEnds,
 }
 
@@ -63,6 +64,13 @@ impl Ask {
         } else {
             AT_EASE
         }
+    }
+
+    /// When the program leaves at the latest, asked this at `now`; `by` is what an
+    /// earlier ask left, which a later one can shorten and never lengthen.
+    pub fn leave_by(self, now: Instant, by: Option<Instant>) -> Instant {
+        let mine = now + self.within();
+        by.map_or(mine, |by| by.min(mine))
     }
 }
 
@@ -112,5 +120,21 @@ mod tests {
             assert!(!ask.ends_after_the_callback(), "{ask:?}");
             assert!(ask.within() > Duration::from_secs(9), "{ask:?}");
         }
+    }
+
+    /// Signing out after Ctrl+C: Windows then ends the process sooner than Ctrl+C let
+    /// it take. A second Ctrl+C gives no more time than the first.
+    #[test]
+    fn a_later_ask_only_shortens_the_time() {
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let first = Ask::CtrlC.leave_by(start, None);
+        assert_eq!(first, start + Ask::CtrlC.within());
+        let pressed = Ask::SessionEnds.leave_by(after(2), Some(first));
+        assert_eq!(pressed, after(2) + Ask::SessionEnds.within());
+        assert_eq!(Ask::CtrlC.leave_by(after(3), Some(first)), first);
+        assert_eq!(Ask::CtrlC.leave_by(after(3), Some(pressed)), pressed);
+        // Little is left of the first ask's time: the later one adds none.
+        assert_eq!(Ask::SessionEnds.leave_by(after(11), Some(first)), first);
     }
 }

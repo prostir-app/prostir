@@ -55,6 +55,11 @@ pub fn wake_watcher() -> bool {
 
 /// Starts `command` apart from this console: it has none, so closing this one does not
 /// end it, and it is of a group of its own, so Ctrl+C here is not for it.
+///
+/// Two things follow from having no console. A console program it starts in turn (`adb`)
+/// gets a console window of its own, unless started with `CREATE_NO_WINDOW`. And a
+/// stderr handed down that is this console probably takes nothing from it (to be checked
+/// on a PC); a file or a pipe does.
 pub fn start_detached(mut command: Command) -> std::io::Result<Child> {
     use std::os::windows::process::CommandExt;
     command

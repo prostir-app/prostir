@@ -1,14 +1,19 @@
 //! What asks Prostir to quit on Windows, in place of Linux's signals. Which of it
 //! comes depends on how the program was started:
 //!
-//! - From a terminal: Ctrl+C, Ctrl+Break and the console closing come to a handler of
-//!   the console's events. Started apart from it (`DETACHED_PROCESS`, the start with
-//!   the session) there is no console, and none of these comes.
-//! - Every way of starting: `WM_ENDSESSION` when the user signs out, the PC shuts down
-//!   or an installer replaces files in use, and `WM_CLOSE` from another program, come to
-//!   a hidden window. The console says nothing of the session to a program that has
-//!   user32.dll loaded, as this one does. The window is an ordinary one that is never
-//!   shown: a message-only window hears no broadcasts.
+//! - With a console: Ctrl+C, Ctrl+Break and the console closing come to a handler of
+//!   the console's events. `prostir.exe` is a console program, so that is a start from
+//!   a terminal and also the start with the session: Windows then opens a console
+//!   window for it, and closing that window quits Prostir. Only one started apart
+//!   (`DETACHED_PROCESS`) has no console, and none of these comes.
+//! - Every way of starting: `WM_ENDSESSION` when the user signs out or the PC shuts
+//!   down, and `WM_CLOSE` from another program, come to a hidden window. The console
+//!   says nothing of the session to a program that has user32.dll loaded, as this one
+//!   does. The window is an ordinary one that is never shown: a message-only window
+//!   hears no broadcasts.
+//! - An installer that replaces files in use (the Restart Manager) sends these two to
+//!   programs with a window. What it does with a console program whose window is hidden
+//!   is not documented: to be checked on a PC.
 //!
 //! Both callbacks hand the ask to one thread, which quits as Linux's does. Where
 //! Windows ends the process as soon as the callback returns, the callback waits.
@@ -19,8 +24,8 @@
 
 use std::io;
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
@@ -42,12 +47,13 @@ const CLASS: &str = "ProstirQuit";
 /// Where the callbacks send what asked: they get no data of the program's own.
 static ASKED: OnceLock<Sender<Ask>> = OnceLock::new();
 
-/// When the program leaves at the latest, set once something asked.
-static QUIT_BY: OnceLock<Instant> = OnceLock::new();
+/// When the program leaves at the latest, set once something asked. A later ask can
+/// make it sooner.
+static QUIT_BY: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// See [`crate::platform::Os::quit_by`].
 pub fn quit_by() -> Option<Instant> {
-    QUIT_BY.get().copied()
+    *QUIT_BY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Lets what asks the program to quit end it cleanly: `on_quit` is called with what
@@ -65,10 +71,17 @@ pub fn on_quit_request(on_quit: impl FnOnce(&'static str) + Send + 'static) {
             // The sender is never dropped, so this waits until something asks.
             let Ok(ask) = asks.recv() else { return };
             info!("{} received: quitting", ask.name());
-            let _ = QUIT_BY.set(Instant::now() + ask.within());
             on_quit(ask.name());
-            std::thread::sleep(ask.within());
-            warn!("did not quit within {} s: leaving", ask.within().as_secs());
+            // Each later ask ends the wait, as it may have left less time.
+            while let Some(left) = quit_by()
+                .and_then(|by| by.checked_duration_since(Instant::now()))
+                .filter(|left| *left > Duration::ZERO)
+            {
+                if let Ok(ask) = asks.recv_timeout(left) {
+                    info!("{} received while quitting", ask.name());
+                }
+            }
+            warn!("did not quit in time: leaving");
             crate::platform::clean_up_after_crash();
             std::process::exit(1);
         });
@@ -99,6 +112,11 @@ pub fn on_quit_request(on_quit: impl FnOnce(&'static str) + Send + 'static) {
 
 /// Passes `ask` on, and returns once the callback it came to may return.
 fn pass_on(ask: Ask) {
+    {
+        // Before the "quit" thread hears of it, which reads the time.
+        let mut by = QUIT_BY.lock().unwrap_or_else(PoisonError::into_inner);
+        *by = Some(ask.leave_by(Instant::now(), *by));
+    }
     if let Some(asked) = ASKED.get() {
         let _ = asked.send(ask);
     }

@@ -1531,7 +1531,8 @@ pub fn open_settings() -> Result<(), Failure> {
 /// Wakes Prostir for the settings window (`prostir`, Prostir not on the bus): the
 /// sockets' watcher starts it for the window (SIGUSR1); else systemd starts it, when
 /// its socket waits for the headset; else it starts anew, its errors where this
-/// program's go.
+/// program's go (on Windows probably not to a console, which it does not share: see
+/// `start_detached` there).
 pub fn wake_for_window() -> std::io::Result<crate::ctl::Woken> {
     wake(|| start_detached(std::process::Stdio::inherit()).map(crate::ctl::Woken::Started))
 }

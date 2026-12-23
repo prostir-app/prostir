@@ -2,6 +2,9 @@
 //! (`"...\prostir.exe" serve`) Windows runs at sign-in. A person can also turn it off
 //! in Settings or the Task Manager, which Windows keeps elsewhere: it is on here then,
 //! and Windows does not run it.
+//!
+//! `prostir.exe` is a console program, so Windows opens a console window for it at
+//! sign-in, and closing that window quits Prostir (`quit.rs`).
 
 use std::io;
 use std::ptr::null_mut;
