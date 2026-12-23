@@ -45,6 +45,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use log::{debug, info};
+use prostir_proto::packet::FrameBytes;
 use prostir_proto::state;
 use prostir_proto::{Codec, HostMsg};
 
@@ -101,7 +102,7 @@ struct StreamSlot {
     /// Asks its encoder for a keyframe, once the encoder runs.
     keyframer: Option<crate::encoder::Keyframer>,
     /// A screenshot waiting for its next keyframe (see [`Router::want_snapshot`]).
-    snapshot: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    snapshot: Option<std::sync::mpsc::SyncSender<FrameBytes>>,
     /// How many keyframes the control loop asked of its encoder (see
     /// [`Router::ask_keyframe`]), for tests.
     #[cfg(test)]
@@ -781,7 +782,7 @@ impl Router {
 
     /// A screenshot of stream `id` waits for its next keyframe, which goes to `tx`
     /// (once): the screenshot of a display the desktop cannot take alone.
-    pub fn want_snapshot(&self, id: ScreenId, tx: std::sync::mpsc::SyncSender<Vec<u8>>) {
+    pub fn want_snapshot(&self, id: ScreenId, tx: std::sync::mpsc::SyncSender<FrameBytes>) {
         if let Some(stream) = self.stream(id) {
             stream.slot.lock().snapshot = Some(tx);
         }

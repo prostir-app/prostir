@@ -56,7 +56,7 @@ fn frame(router: &Router, id: ScreenId, keyframe: bool) -> bool {
         EncoderEvent::Frame {
             pts_us: 0,
             keyframe,
-            data: vec![0],
+            data: vec![0].into(),
             timing: None,
         },
     )
@@ -69,7 +69,7 @@ fn timed(router: &Router, id: ScreenId, keyframe: bool, repeat: bool) {
         EncoderEvent::Frame {
             pts_us: 0,
             keyframe,
-            data: vec![0],
+            data: vec![0].into(),
             timing: Some(FrameTiming {
                 encode_us: 1000,
                 repeat,
@@ -736,7 +736,7 @@ fn sized(router: &Router, id: ScreenId, keyframe: bool, repeat: bool, bytes: usi
         EncoderEvent::Frame {
             pts_us: 0,
             keyframe,
-            data: vec![0; bytes],
+            data: vec![0; bytes].into(),
             timing: Some(FrameTiming {
                 encode_us: 1000,
                 repeat,
@@ -1566,7 +1566,7 @@ fn frame_of(keyframe: bool) -> EncoderEvent {
     EncoderEvent::Frame {
         pts_us: 0,
         keyframe,
-        data: vec![0],
+        data: vec![0].into(),
         timing: None,
     }
 }
@@ -1844,7 +1844,7 @@ fn the_last_headset_that_takes_a_frame_gets_it_whole() {
     let frame = EncoderEvent::Frame {
         pts_us: 0,
         keyframe: false,
-        data: vec![0; BYTES],
+        data: vec![0; BYTES].into(),
         timing: None,
     };
     let before = crate::alloc_count::Tally::now();

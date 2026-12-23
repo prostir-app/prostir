@@ -8,13 +8,11 @@
 //!
 //! Where it starts: an encoded frame enters at [`Router::stream_event`] with its
 //! stream's sender, as the appsink's callback in `encoder.rs` gives it
-//! (`EncoderEvent::Frame`, its bytes in a `Vec`),
-//! and a slice of sound at [`Router::send_audio`], as the capture gives it. That
-//! callback needs a GStreamer pipeline and runs on a thread of GStreamer's, so it is not
-//! driven here: its own copy (`map.as_slice().to_vec()`, one allocation of the frame's
-//! size for every frame, #385) happens before the point where counting starts and is
-//! not in any number below. The test makes each input before it takes the first
-//! reading, as the callback has made it by then.
+//! (`EncoderEvent::Frame`), and a slice of sound at [`Router::send_audio`], as the
+//! capture gives it. That callback needs a GStreamer pipeline and runs on a thread of
+//! GStreamer's: `encoder/tests/frame_allocations.rs` drives a real one and counts there, the
+//! copy out of GStreamer's memory among it. The test here makes each input before it
+//! takes the first reading, as the callback has made it by then.
 //!
 //! Where it ends: the socket. The writer of each session (`session/link.rs`) takes the
 //! next packet from the outbox with [`Outbox::next`] and sends it with [`Lanes::send`];
@@ -123,7 +121,7 @@ impl RecordSender for Socket {
 
 /// What a session's writer thread holds: the outbox it takes from, the messages it
 /// has started, and its socket.
-struct Session {
+pub(crate) struct Session {
     outbox: Arc<Outbox>,
     lanes: Lanes,
     socket: Socket,
@@ -142,17 +140,17 @@ impl Session {
 
 /// A router with one stream and some sessions of worn headsets, each with an outbox
 /// of its own.
-struct Rig {
-    router: Router,
+pub(crate) struct Rig {
+    pub(crate) router: Arc<Router>,
     id: ScreenId,
     /// The stream's sender, as its encoder holds it.
-    stream: Arc<StreamTx>,
+    pub(crate) stream: Arc<StreamTx>,
     sessions: Vec<Session>,
 }
 
 impl Rig {
-    fn new(sessions: u64) -> Self {
-        let router = Router::new();
+    pub(crate) fn new(sessions: u64) -> Self {
+        let router = Arc::new(Router::new());
         let id = ScreenId::saved(1);
         let stream = router.add_stream(id, Codec::H264, "test".into());
         router.stream_event(
@@ -217,7 +215,7 @@ impl Rig {
         EncoderEvent::Frame {
             pts_us: n as u64 * 16_667,
             keyframe: n.is_multiple_of(KEYFRAME_EVERY),
-            data: vec![0x5a; FRAME],
+            data: vec![0x5a; FRAME].into(),
             timing: Some(FrameTiming {
                 encode_us: 3_000,
                 repeat: false,
@@ -226,14 +224,14 @@ impl Rig {
     }
 
     /// Every session's writer sends what waits for it.
-    fn write(&mut self) {
+    pub(crate) fn write(&mut self) {
         for session in &mut self.sessions {
             session.write();
         }
     }
 
     /// What the sockets got so far: messages and bytes, for each session.
-    fn sent(&self) -> Vec<(u64, u64)> {
+    pub(crate) fn sent(&self) -> Vec<(u64, u64)> {
         self.sessions
             .iter()
             .map(|s| (s.socket.messages, s.socket.bytes))

@@ -25,6 +25,7 @@ mod encoder;
 mod errors;
 mod events;
 mod find;
+mod frame_pool;
 mod i18n;
 mod input;
 mod journal;
@@ -1707,7 +1708,7 @@ mod tests {
             EncoderEvent::Frame {
                 pts_us: 0,
                 keyframe: true,
-                data: vec![0],
+                data: vec![0].into(),
                 timing: None,
             },
         );
@@ -1948,7 +1949,7 @@ mod tests {
                 EncoderEvent::Frame {
                     pts_us: 0,
                     keyframe,
-                    data: vec![0],
+                    data: vec![0].into(),
                     timing: None,
                 },
             )

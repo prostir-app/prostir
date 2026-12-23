@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use log::{debug, info};
+use prostir_proto::packet::FrameBytes;
 use prostir_proto::state::{DisplayId, Gen};
 use prostir_proto::stats::Histogram;
 use prostir_proto::{Codec, HostMsg};
@@ -199,7 +200,7 @@ impl Outbox {
         &self,
         f: &FrameOut<'_>,
         taking: Taking,
-        data: &mut Option<Vec<u8>>,
+        data: &mut Option<FrameBytes>,
         last: bool,
     ) -> Delivered {
         let mut s = self.lock();
@@ -276,22 +277,30 @@ impl Outbox {
             return Delivered::Waits { began };
         }
         let (generation, seq) = (d.generation, d.seq);
-        let bytes = if last { data.take() } else { data.clone() };
+        let msg = if last {
+            data.take().map(|data| {
+                HostMsg::encode_frame(f.id, generation, seq, f.keyframe, f.pts_us, data)
+            })
+        } else {
+            data.as_ref().map(|data| {
+                HostMsg::Frame {
+                    id: f.id,
+                    generation,
+                    seq,
+                    pts_us: f.pts_us,
+                    keyframe: f.keyframe,
+                    data: data.to_vec(),
+                }
+                .encode()
+            })
+        };
         // Given whole to another already: never so, as the caller asks the last taker
         // first (see `StreamSlot::fan_out`). Dropped as a late one would be, were it.
-        let Some(bytes) = bytes else {
+        let Some(msg) = msg else {
             d.need_keyframe = true;
             let began = !std::mem::replace(&mut d.waits_told, true);
             unlock(s);
             return Delivered::Waits { began };
-        };
-        let msg = HostMsg::Frame {
-            id: f.id,
-            generation,
-            seq,
-            pts_us: f.pts_us,
-            keyframe: f.keyframe,
-            data: bytes,
         };
         let queued = self.video_locked(&mut s, f.id, f.keyframe, msg);
         let Some(d) = s.deliveries.streams.get_mut(&f.id) else {

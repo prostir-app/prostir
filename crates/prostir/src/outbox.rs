@@ -248,8 +248,12 @@ fn unlock(mut s: Locked<'_, State>) {
 
 /// The message's bytes, or why it cannot be sent (the PC's mistake: the session ends).
 fn encode(msg: HostMsg) -> Option<Encoded> {
-    msg.encode()
-        .inspect_err(|e| warn!("a message could not be sent, ending the session: {e}"))
+    sendable(msg.encode())
+}
+
+/// The same for a message encoded already.
+fn sendable(msg: io::Result<Encoded>) -> Option<Encoded> {
+    msg.inspect_err(|e| warn!("a message could not be sent, ending the session: {e}"))
         .ok()
 }
 
@@ -362,17 +366,23 @@ impl Outbox {
     /// waiting.
     pub fn video(&self, id: DisplayId, keyframe: bool, msg: HostMsg) -> bool {
         let mut s = self.lock();
-        let queued = self.video_locked(&mut s, id, keyframe, msg);
+        let queued = self.video_locked(&mut s, id, keyframe, msg.encode());
         unlock(s);
         queued
     }
 
     /// [`Outbox::video`], with the queues held.
-    fn video_locked(&self, s: &mut State, id: DisplayId, keyframe: bool, msg: HostMsg) -> bool {
+    fn video_locked(
+        &self,
+        s: &mut State,
+        id: DisplayId,
+        keyframe: bool,
+        msg: io::Result<Encoded>,
+    ) -> bool {
         if s.closed || s.leaving {
             return false;
         }
-        let Some(msg) = encode(msg) else {
+        let Some(msg) = sendable(msg) else {
             self.close_locked(s);
             return false;
         };
@@ -685,6 +695,6 @@ pub(crate) mod delivery;
 pub(crate) mod sent;
 
 #[cfg(test)]
-mod frame_allocations;
+pub(crate) mod frame_allocations;
 #[cfg(test)]
 pub(crate) mod tests;

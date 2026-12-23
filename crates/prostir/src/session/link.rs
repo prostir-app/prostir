@@ -770,7 +770,7 @@ mod tests {
             EncoderEvent::Frame {
                 pts_us: 0,
                 keyframe: true,
-                data: vec![0],
+                data: vec![0].into(),
                 timing: None,
             },
         );

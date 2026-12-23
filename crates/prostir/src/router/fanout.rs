@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use log::info;
+use prostir_proto::packet::FrameBytes;
 use prostir_proto::{AUDIO_CHANNELS, MAX_SOUND_PIECE};
 
 use super::{Router, Routes, StreamSlot, big_frame, same_headset};
@@ -288,7 +289,7 @@ impl StreamTx {
         &self,
         pts_us: u64,
         keyframe: bool,
-        data: Vec<u8>,
+        data: FrameBytes,
         timing: Option<FrameTiming>,
     ) -> bool {
         let id = self.id;
@@ -310,7 +311,7 @@ impl StreamTx {
         if keyframe {
             slot.keyframe_at = Some(now);
             if let Some(tx) = slot.snapshot.take() {
-                let _ = tx.try_send(data.clone());
+                let _ = tx.try_send(FrameBytes::clone(&data));
             }
         }
         let key_now = slot.fan_out(id, pts_us, keyframe, data);
@@ -340,7 +341,7 @@ impl StreamSlot {
     /// encoder for a keyframe at once (a stream without its size yet). The headsets
     /// that begin to wait for a keyframe with it are left in `waits`: each is told
     /// once, until a frame is queued for it again or it stops taking the stream.
-    fn fan_out(&mut self, id: ScreenId, pts_us: u64, keyframe: bool, data: Vec<u8>) -> bool {
+    fn fan_out(&mut self, id: ScreenId, pts_us: u64, keyframe: bool, data: FrameBytes) -> bool {
         self.last_frames = [Some(Instant::now()), self.last_frames[0]];
         let mut waits = std::mem::take(&mut self.waits);
         waits.clear();
