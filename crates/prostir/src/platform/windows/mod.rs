@@ -9,15 +9,102 @@
 pub mod audio;
 pub mod local_api;
 pub mod sockets;
-pub mod system;
+mod system;
 pub mod watcher;
+
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 
 use anyhow::Result;
 
 use crate::i18n;
 use crate::platform::{Desktop, GpuDevices, Unusable};
 
-pub use system::*;
+pub use system::{
+    Lock, held_by, on_quit_request, runs_already, serving, single_instance, wake_watcher, watcher,
+};
+
+/// Windows, as the core sees it.
+pub struct Os;
+
+impl crate::platform::Os for Os {
+    fn config_home() -> Option<PathBuf> {
+        system::config_home()
+    }
+
+    fn cache_home() -> Option<PathBuf> {
+        system::cache_home()
+    }
+
+    fn notice_mark() -> PathBuf {
+        system::notice_mark()
+    }
+
+    fn screenshot_dir() -> PathBuf {
+        system::screenshot_dir()
+    }
+
+    fn screenshot_path() -> Result<PathBuf> {
+        system::screenshot_path()
+    }
+
+    fn has_picture(path: &Path) -> bool {
+        system::has_picture(path)
+    }
+
+    fn encoder_drivers() -> Vec<String> {
+        system::encoder_drivers()
+    }
+
+    fn hostname() -> String {
+        system::hostname()
+    }
+
+    fn local_addresses() -> Vec<Ipv4Addr> {
+        system::local_addresses()
+    }
+
+    fn import_session_environment() {
+        system::import_session_environment();
+    }
+
+    fn clean_up_after_crash() {
+        system::clean_up_after_crash();
+    }
+
+    fn give_memory_back() {
+        system::give_memory_back();
+    }
+
+    /// Crash dumps are Windows Error Reporting's, and its settings are left as they are
+    /// for now.
+    fn no_core_dumps() {}
+
+    fn launch_context() -> crate::login::Started {
+        system::launch_context()
+    }
+
+    fn start_detached(command: Command) -> std::io::Result<Child> {
+        system::start_detached(command)
+    }
+
+    fn end_now(code: i32) -> ! {
+        system::end_now(code)
+    }
+
+    fn keep_adb_reverse(port: u16) {
+        system::keep_adb_reverse(port);
+    }
+
+    fn drop_adb_reverse() {
+        system::drop_adb_reverse();
+    }
+
+    fn usb_waiting() -> bool {
+        system::usb_waiting()
+    }
+}
 
 /// The desktop: not supported yet, said in the person's language.
 pub fn connect(_gpu: &GpuDevices) -> Result<Box<dyn Desktop>> {

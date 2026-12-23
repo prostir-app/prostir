@@ -93,10 +93,17 @@
 //! pick it in `linux/desktop.rs`. Sound, notifications, the tray, dialogs and the
 //! system part are the same on every Linux desktop.
 
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+
 use anyhow::{Result, bail};
 
 mod contract;
 pub use contract::*;
+
+mod os;
+pub use os::Os;
 
 // The sound part of the contract, and following the sound system's changes (the same
 // loop for PipeWire's `pactl subscribe` and the fake desktop's). Windows (step 11c)
@@ -109,12 +116,8 @@ mod posix;
 #[cfg(unix)]
 use posix::{lock, process};
 #[cfg(unix)]
-pub use process::{launch_context, no_core_dumps, start_detached, wake_watcher};
+pub use process::wake_watcher;
 
-/// Windows: crash dumps are Windows Error Reporting's, and its settings are left as
-/// they are for now.
-#[cfg(not(unix))]
-pub fn no_core_dumps() {}
 #[cfg(target_os = "linux")]
 #[path = "linux/pulse.rs"]
 mod pulse;
@@ -134,11 +137,19 @@ mod linux;
     feature = "desktop",
     not(feature = "fake-desktop")
 ))]
+use linux::Os as Here;
+#[cfg(all(
+    target_os = "linux",
+    feature = "desktop",
+    not(feature = "fake-desktop")
+))]
 pub use linux::*;
 
 // Windows: a skeleton with every name the core uses, none of which does anything yet.
 #[cfg(all(windows, feature = "desktop", not(feature = "fake-desktop")))]
 mod windows;
+#[cfg(all(windows, feature = "desktop", not(feature = "fake-desktop")))]
+use windows::Os as Here;
 #[cfg(all(windows, feature = "desktop", not(feature = "fake-desktop")))]
 pub use windows::*;
 
@@ -147,7 +158,43 @@ pub use windows::*;
 #[cfg(feature = "fake-desktop")]
 mod fake;
 #[cfg(feature = "fake-desktop")]
+use fake::Os as Here;
+#[cfg(feature = "fake-desktop")]
 pub use fake::*;
+
+/// Functions of this module that call the ones of [`Os`] for the operating system built
+/// for: the core's way to them. Each says its signature again, which the compiler
+/// checks against the trait in every build.
+macro_rules! doors {
+    ($(fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)? = $of_os:ident;)*) => {$(
+        pub fn $name($($arg: $ty),*) $(-> $ret)? {
+            <Here as Os>::$of_os($($arg),*)
+        }
+    )*};
+}
+
+// The system.
+doors! {
+    fn config_home() -> Option<PathBuf> = config_home;
+    fn cache_home() -> Option<PathBuf> = cache_home;
+    fn notice_mark() -> PathBuf = notice_mark;
+    fn screenshot_dir() -> PathBuf = screenshot_dir;
+    fn screenshot_path() -> Result<PathBuf> = screenshot_path;
+    fn has_picture(path: &Path) -> bool = has_picture;
+    fn encoder_drivers() -> Vec<String> = encoder_drivers;
+    fn hostname() -> String = hostname;
+    fn local_addresses() -> Vec<Ipv4Addr> = local_addresses;
+    fn import_session_environment() = import_session_environment;
+    fn clean_up_after_crash() = clean_up_after_crash;
+    fn give_memory_back() = give_memory_back;
+    fn no_core_dumps() = no_core_dumps;
+    fn launch_context() -> crate::login::Started = launch_context;
+    fn start_detached(command: Command) -> std::io::Result<Child> = start_detached;
+    fn end_now(code: i32) -> ! = end_now;
+    fn keep_adb_reverse(port: u16) = keep_adb_reverse;
+    fn drop_adb_reverse() = drop_adb_reverse;
+    fn usb_waiting() -> bool = usb_waiting;
+}
 
 // The connection to the headset, the same with the fake desktop as with a real one.
 mod net;
@@ -185,19 +232,6 @@ pub mod watcher;
 // The lock file of the one Prostir of a user.
 #[cfg(unix)]
 pub use lock::{Lock, held_by, is_held as runs_already};
-
-/// Ends the process at once, without the exit handlers of the libraries it loaded:
-/// for a thread left inside one of them (a probe of an encoder that hangs in its
-/// driver), which those handlers would tear down under it. What is kept is saved
-/// before.
-#[cfg(unix)]
-pub fn end_now(code: i32) -> ! {
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().flush();
-    // SAFETY: `_exit` ends the process; nothing of it runs after.
-    unsafe { libc::_exit(code) }
-}
 
 // The local API on the session bus, the same on every Linux desktop and the fake one.
 #[cfg(target_os = "linux")]
