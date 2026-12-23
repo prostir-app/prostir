@@ -59,7 +59,10 @@ impl Adapter {
     ///
     /// Hyper-V's virtual Ethernet counts where it has a gateway: with an external
     /// switch the PC's own address moves there from its network card. The networks
-    /// Hyper-V, WSL and Docker keep inside the PC have none.
+    /// Hyper-V, WSL and Docker keep inside the PC have none. An external switch in a
+    /// network without a gateway is left out too: nothing Windows says of the adapter
+    /// tells it for sure from an internal one, and an address no headset reaches would
+    /// mislead. The address is still served, only not shown.
     fn reaches_headsets(&self) -> bool {
         let description = self.description.to_lowercase();
         self.up

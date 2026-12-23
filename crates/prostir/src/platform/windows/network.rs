@@ -281,14 +281,18 @@ impl Wlan {
         if code != 0 {
             return Err(io::Error::from_raw_os_error(code.cast_signed()));
         }
-        let channel = if !data.is_null() && size as usize >= size_of::<u32>() {
-            // SAFETY: the answer is there and has that many bytes (just checked).
-            Some(unsafe { data.cast::<u32>().read_unaligned() })
-        } else {
+        let answer = data;
+        if answer.is_null() {
+            return Ok(None);
+        }
+        let channel = if (size as usize) < size_of::<u32>() {
             None
+        } else {
+            // SAFETY: the answer is there and has that many bytes (just checked).
+            Some(unsafe { answer.cast::<u32>().read_unaligned() })
         };
         // SAFETY: the memory the call allocated, freed once and not used after.
-        unsafe { (self.free)(data) };
+        unsafe { (self.free)(answer) };
         Ok(channel)
     }
 }
