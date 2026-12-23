@@ -30,7 +30,6 @@ Scope: Linux finished, Windows, two PCs on one headset. Prostir will be in the M
 - Space, size and clarity: resolution by angle at 100%, "Text size", bend that keeps the arc, presets by angle (`design/space-and-clarity.md`).
 - Eye and pose: home with tilt, desk as a limit, "Arrange", height hint (`design/eye-and-pose.md`).
 - Arrangement editor in the PC settings window (`design/layout-and-placement.md`).
-- Wayfire and labwc (`design/linux-desktops.md`).
 - Windows in full: monitor driver, Media Foundation, sound, input, installer, signing (`design/windows.md`).
 - The local API on Windows through a named pipe, so the settings window on Windows talks to the service (#160, #651, `design/local-api-and-mcp.md`).
 - Two PCs on one headset: shared mouse and keyboard (Windows as both target and source), clipboard, with their protocol messages before the protocol freeze (#180, `design/multi-pc.md`).
@@ -73,6 +72,7 @@ Scope: Linux finished, Windows, two PCs on one headset. Prostir will be in the M
 - The release build already rejects builds with a protocol revision (`+pN`); before the first beta there is still e2e in both directions and a "what to update" text (#95).
 
 ## After 0.2.0
+- Wayfire and labwc (#197, #198, `design/linux-desktops.md`).
 - macOS: separate builds for Apple Silicon and Intel, minimum macOS 14; ad hoc signing first, Developer ID and notarization on demand (`design/macos.md`).
 - The headset's own camera as a separate webcam, with its own permission and a visible indicator; the "as in the headset" view is in 0.2.0 (`design/webcams.md`).
 - Cinema in full, through `caps`: the hall, screen light, display refresh rate matched to the film frames, the cinema look prototype and the encoder profile for films; the simple cinema mode stays in 0.2.0 (`design/cinema.md`, #143 to #150, #458 to #462).

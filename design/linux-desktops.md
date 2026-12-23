@@ -1,6 +1,6 @@
 # Linux desktops
 
-Status: KDE Plasma, Hyprland, Sway and GNOME work in `dev/0.2.0`; Wayfire and labwc in 0.2.0, one short design note for both is not written yet (#197, #198); niri, X11, mangowm after 0.2.0; river and dwl are not supported.
+Status: KDE Plasma, Hyprland, Sway and GNOME work in `dev/0.2.0`; Wayfire and labwc after 0.2.0 (decided 2026-12-24), one short design note for both is not written yet (#197, #198); niri, X11, mangowm after 0.2.0; river and dwl are not supported.
 
 ## Decided
 
@@ -20,8 +20,8 @@ Status: KDE Plasma, Hyprland, Sway and GNOME work in `dev/0.2.0`; Wayfire and la
 | Hyprland | works | IPC `output create headless` | IPC (Lua rules or keyword) | `wlr-screencopy` | depends on version | wlroots virtual mouse and keyboard | yes (IPC, socket2) | old and new command forms are recognised |
 | Sway | works | IPC `create_output` (`HEADLESS-N`) | IPC `output … position/scale` | `wlr-screencopy` | 1.11+ (`ext-image-copy-capture`); 1.10 in the frame | `zwlr_virtual_pointer`, `zwp_virtual_keyboard` | yes (`GET_TREE`, `[con_id=N]`) | 1.10+; 1.9 no guarantees |
 | GNOME | works | Mutter D-Bus `ScreenCast.RecordVirtual` | `DisplayConfig.ApplyMonitorsConfig` (method 1) | PipeWire (the same consumer as KDE) | yes (`RecordMonitor`, `cursor-mode` 2) | libei via `RemoteDesktop.ConnectToEIS`, no dialog | no (needs a Shell extension) | Mutter 46+ (Ubuntu 24.04), Wayland only |
-| Wayfire | in 0.2.0 | IPC `wayfire/create-headless-output` (0.9.0+) | `wlr-output-management` | `ext-image-copy-capture` (0.11.0+) or `wlr-screencopy` | as Sway | wlroots | not investigated | 0.9.0 |
-| labwc | in 0.2.0 | action `VirtualOutputAdd/Remove` (0.7.0+) via a key binding | `wlr-output-management` | `ext-image-copy-capture` (0.9.0+) or `wlr-screencopy` | as Sway | wlroots | not investigated | 0.7.0 |
+| Wayfire | after 0.2.0 | IPC `wayfire/create-headless-output` (0.9.0+) | `wlr-output-management` | `ext-image-copy-capture` (0.11.0+) or `wlr-screencopy` | as Sway | wlroots | not investigated | 0.9.0 |
+| labwc | after 0.2.0 | action `VirtualOutputAdd/Remove` (0.7.0+) via a key binding | `wlr-output-management` | `ext-image-copy-capture` (0.9.0+) or `wlr-screencopy` | as Sway | wlroots | not investigated | 0.7.0 |
 | niri | after niri-wm/niri#3800 merges and after Wayfire and labwc (#295) | IPC from PR #3800 | IPC from the PR | `ext-image-copy-capture` | | | | plain niri: an honest message with a link |
 | X11 (i3, bspwm, XFCE, Cinnamon…) | after 0.2.0, as one module | xrandr; where the driver cannot, the evdi kernel module | xrandr | via the CPU | | | | |
 | mangowm | candidate | `mmsg -d create_virtual_output` | | | | | | |
