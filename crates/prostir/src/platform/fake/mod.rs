@@ -39,22 +39,261 @@
 //! helpers only the Linux platform calls itself (`audio::restore_after_crash`) are
 //! left out.
 
-pub mod audio;
+mod audio;
 pub mod autostart;
 mod desktop;
 pub mod dialogs;
 mod input;
 pub mod notifications;
 mod screen;
-pub mod sound_source;
-pub mod tray;
+mod sound_source;
+mod tray;
 
-use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::io;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
+use super::sockets::Sockets;
+use super::{TrayStatus, linux_sockets, lock, process, signals};
+use crate::events::EventSink;
+
 pub use desktop::connect;
+
+/// The fake PC, as the core sees it.
+pub struct Os;
+
+impl crate::platform::Os for Os {
+    fn config_home() -> Option<PathBuf> {
+        config_home()
+    }
+
+    /// Where caches go: `$XDG_CACHE_HOME` and nowhere else, and only when the fake desktop
+    /// was asked for (as [`config_home`]).
+    fn cache_home() -> Option<PathBuf> {
+        if !asked_for() {
+            return None;
+        }
+        std::env::var_os("XDG_CACHE_HOME")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// In the test's runtime directory, shared by the watcher and its child as on a real
+    /// PC.
+    fn notice_mark() -> PathBuf {
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .or_else(config_home)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("prostir-notice")
+    }
+
+    fn screenshot_dir() -> PathBuf {
+        screenshot_dir()
+    }
+
+    /// A new, empty file there, of a name no other file has (as on a real PC).
+    fn screenshot_path() -> Result<PathBuf> {
+        let dir = screenshot_dir();
+        std::fs::create_dir_all(&dir)?;
+        for n in 1..100 {
+            let path = dir.join(format!("screenshot-{n}.png"));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Ok(path),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        anyhow::bail!("no free name for a screenshot in {dir:?}")
+    }
+
+    /// Whether `path` is a file with something in it.
+    fn has_picture(path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+    }
+
+    /// What the fake hardware encoder is told to do (`PROSTIR_FAKE_ENCODER`): another
+    /// setting is another PC, probed anew.
+    fn encoder_drivers() -> Vec<String> {
+        vec![format!(
+            "fake encoder {}",
+            std::env::var("PROSTIR_FAKE_ENCODER").unwrap_or_default()
+        )]
+    }
+
+    fn hostname() -> String {
+        "fake-pc".into()
+    }
+
+    /// An address for the tests to see shown (`192.0.2.10`, an address for
+    /// documentation only: nothing is ever sent there).
+    fn local_addresses() -> Vec<Ipv4Addr> {
+        vec![Ipv4Addr::new(192, 0, 2, 10)]
+    }
+
+    /// The fake desktop needs nothing of a session.
+    fn import_session_environment() {}
+
+    /// Nothing outlives a fake run.
+    fn clean_up_after_crash() {}
+
+    fn give_memory_back() {}
+
+    fn no_core_dumps() {
+        process::no_core_dumps();
+    }
+
+    fn launch_context() -> crate::login::Started {
+        process::launch_context()
+    }
+
+    fn start_detached(command: Command) -> io::Result<Child> {
+        process::start_detached(command)
+    }
+
+    fn end_now(code: i32) -> ! {
+        process::end_now(code)
+    }
+
+    /// No headset is ever plugged in by USB.
+    fn keep_adb_reverse(_port: u16) {}
+
+    /// Nothing was reversed.
+    fn drop_adb_reverse() {}
+
+    /// No headset waits on USB.
+    fn usb_waiting() -> bool {
+        false
+    }
+
+    type Waker = linux_sockets::Waker;
+    type Woken = linux_sockets::Woken;
+
+    fn take_sockets() -> Result<Option<Sockets>> {
+        linux_sockets::take()
+    }
+
+    fn open_sockets(port: u16, discovery: Option<u16>) -> Result<Sockets> {
+        linux_sockets::open(port, discovery)
+    }
+
+    fn waker() -> io::Result<(Self::Waker, Self::Woken)> {
+        linux_sockets::waker()
+    }
+
+    fn connection_or_wake(listener: &TcpListener, woken: &Self::Woken) -> io::Result<bool> {
+        linux_sockets::connection_or_wake(listener, woken)
+    }
+
+    fn hung_up(socket: &TcpStream) -> bool {
+        linux_sockets::hung_up(socket)
+    }
+
+    fn hang_up_or_wake(
+        socket: &TcpStream,
+        woken: &Self::Woken,
+        timeout: Duration,
+    ) -> io::Result<bool> {
+        linux_sockets::hang_up_or_wake(socket, woken, timeout)
+    }
+
+    type Lock = lock::Lock;
+
+    /// One fake PC per settings directory; refuses to start unless asked for and given
+    /// one, so neither a test nor a fake build started by mistake touches the real settings.
+    fn single_instance(role: &str) -> Result<Self::Lock> {
+        anyhow::ensure!(
+            asked_for(),
+            "this build has a fake desktop for tests; it runs only with PROSTIR_FAKE_DESKTOP=1"
+        );
+        let dir = config_home().context(
+            "the fake desktop needs XDG_CONFIG_HOME set to a directory of its own (a test's)",
+        )?;
+        std::fs::create_dir_all(&dir)?;
+        let file = lock::take(&dir.join("prostir-fake.lock"), role)
+            .with_context(|| format!("a fake Prostir already runs with {}", dir.display()))?;
+        log::warn!("fake desktop (a test build): settings in {}", dir.display());
+        Ok(file)
+    }
+
+    fn runs_already(e: &anyhow::Error) -> bool {
+        lock::is_held(e)
+    }
+
+    fn held_by(e: &anyhow::Error) -> Option<u32> {
+        lock::held_by(e)
+    }
+
+    /// The fake full program with these settings, while it holds the lock itself: its
+    /// process id.
+    fn serving() -> Option<u32> {
+        lock::holder(&config_home()?.join("prostir-fake.lock"), "serve")
+    }
+
+    /// The fake sockets' watcher with these settings, if one runs: its process id.
+    fn watcher() -> Option<u32> {
+        lock::holder(&config_home()?.join("prostir-fake.lock"), "watcher")
+    }
+
+    fn on_quit_request(
+        on_quit: impl FnOnce(&'static str) + Send + 'static,
+        on_window: impl Fn() + Send + 'static,
+    ) {
+        signals::quit_on_signals(on_quit, on_window);
+    }
+
+    fn quit_by() -> Option<Instant> {
+        signals::quit_by()
+    }
+
+    fn wake_watcher() -> bool {
+        process::wake_watcher()
+    }
+
+    type AudioOut = audio::AudioOut;
+    type MicIn = audio::MicIn;
+    type SinkVolume = audio::SinkVolume;
+    type SoundWatcher = audio::Watcher;
+    type SoundSource = sound_source::Watcher;
+
+    fn watch_sound(events: EventSink, generation: u64) -> Option<Self::SoundWatcher> {
+        audio::watch(events, generation)
+    }
+
+    fn prepare_sound() {
+        audio::prepare();
+    }
+
+    type Tray = tray::Handle;
+
+    fn spawn_tray(events: EventSink) -> Option<Self::Tray> {
+        tray::spawn(events)
+    }
+
+    fn set_tray_status(tray: Option<&Self::Tray>, status: TrayStatus) {
+        tray::set_status(tray, status);
+    }
+
+    fn set_tray_battery(tray: Option<&Self::Tray>, battery: Option<(u8, bool)>) {
+        tray::set_battery(tray, battery);
+    }
+
+    fn set_tray_settings(tray: Option<&Self::Tray>, bitrate: u32, sharp: bool, counting: bool) {
+        tray::set_settings(tray, bitrate, sharp, counting);
+    }
+
+    fn set_tray_pairing(tray: Option<&Self::Tray>, code: Option<String>) {
+        tray::set_pairing(tray, code);
+    }
+}
 
 /// The fake desktop was asked for: `PROSTIR_FAKE_DESKTOP=1`, as the tests set it.
 fn asked_for() -> bool {
@@ -63,7 +302,7 @@ fn asked_for() -> bool {
 
 /// Where per-user settings go: `$XDG_CONFIG_HOME` and nowhere else, and only when the
 /// fake desktop was asked for.
-pub fn config_home() -> Option<PathBuf> {
+fn config_home() -> Option<PathBuf> {
     if !asked_for() {
         return None;
     }
@@ -72,49 +311,12 @@ pub fn config_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// One fake PC per settings directory; refuses to start unless asked for and given
-/// one, so neither a test nor a fake build started by mistake touches the real settings.
-pub fn single_instance(role: &str) -> Result<crate::platform::Lock> {
-    anyhow::ensure!(
-        asked_for(),
-        "this build has a fake desktop for tests; it runs only with PROSTIR_FAKE_DESKTOP=1"
-    );
-    let dir = config_home().context(
-        "the fake desktop needs XDG_CONFIG_HOME set to a directory of its own (a test's)",
-    )?;
-    std::fs::create_dir_all(&dir)?;
-    let file = super::lock::take(&dir.join("prostir-fake.lock"), role)
-        .with_context(|| format!("a fake Prostir already runs with {}", dir.display()))?;
-    log::warn!("fake desktop (a test build): settings in {}", dir.display());
-    Ok(file)
-}
-
-/// The fake full program with these settings, while it holds the lock itself: its
-/// process id.
-pub fn serving() -> Option<u32> {
-    super::lock::holder(&config_home()?.join("prostir-fake.lock"), "serve")
-}
-
-/// The fake sockets' watcher with these settings, if one runs: its process id.
-pub fn watcher() -> Option<u32> {
-    super::lock::holder(&config_home()?.join("prostir-fake.lock"), "watcher")
-}
-
-/// The fake desktop needs nothing of a session.
-pub fn import_session_environment() {}
-
-/// Nothing outlives a fake run.
-pub fn clean_up_after_crash() {}
-
-pub fn give_memory_back() {}
-
 /// Calls of the desktop that hang the next time they are made, and for how long (a
 /// test writes `hang make 20` to `$XDG_RUNTIME_DIR/fake-desktop`, see `desktop.rs`).
-static HANGS: std::sync::Mutex<Vec<(String, std::time::Duration)>> =
-    std::sync::Mutex::new(Vec::new());
+static HANGS: std::sync::Mutex<Vec<(String, Duration)>> = std::sync::Mutex::new(Vec::new());
 
 /// The next call at `point` (`make`, `place`, `encoder-stop`) hangs for `long`.
-fn hang_next(point: &str, long: std::time::Duration) {
+fn hang_next(point: &str, long: Duration) {
     HANGS.lock().unwrap().push((point.to_owned(), long));
 }
 
@@ -173,37 +375,7 @@ pub fn encoder_stops() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    std::thread::sleep(std::time::Duration::from_millis(ms));
-}
-
-/// Where caches go: `$XDG_CACHE_HOME` and nowhere else, and only when the fake desktop
-/// was asked for (as [`config_home`]).
-pub fn cache_home() -> Option<PathBuf> {
-    if !asked_for() {
-        return None;
-    }
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-}
-
-/// What the fake hardware encoder is told to do (`PROSTIR_FAKE_ENCODER`): another
-/// setting is another PC, probed anew.
-pub fn encoder_drivers() -> Vec<String> {
-    vec![format!(
-        "fake encoder {}",
-        std::env::var("PROSTIR_FAKE_ENCODER").unwrap_or_default()
-    )]
-}
-
-pub fn hostname() -> String {
-    "fake-pc".into()
-}
-
-/// An address for the tests to see shown (`192.0.2.10`, an address for
-/// documentation only: nothing is ever sent there).
-pub fn local_addresses() -> Vec<Ipv4Addr> {
-    vec![Ipv4Addr::new(192, 0, 2, 10)]
+    std::thread::sleep(Duration::from_millis(ms));
 }
 
 /// Calls `on_text` with what a test writes to `$XDG_RUNTIME_DIR/NAME`, on a thread
@@ -245,7 +417,7 @@ fn watch_file(name: &'static str, on_text: impl Fn(String) -> bool + Send + 'sta
     // Moved aside before it is read, so a command written meanwhile is a file of its
     // own, not removed unread with this one.
     let taken = dir.join(format!("{name}.taken"));
-    let take = move |path: &std::path::Path| {
+    let take = move |path: &Path| {
         std::fs::rename(path, &taken).ok()?;
         let text = std::fs::read_to_string(&taken).ok();
         let _ = std::fs::remove_file(&taken);
@@ -266,7 +438,7 @@ fn watch_file(name: &'static str, on_text: impl Fn(String) -> bool + Send + 'sta
                 let n =
                     unsafe { libc::read(inotify.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
                 if n < 0 {
-                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                         continue;
                     }
                     return;
@@ -295,54 +467,9 @@ fn watch_file(name: &'static str, on_text: impl Fn(String) -> bool + Send + 'sta
         .is_ok()
 }
 
-/// No headset is ever plugged in by USB.
-pub fn keep_adb_reverse(_port: u16) {}
-
-/// Nothing was reversed.
-pub fn drop_adb_reverse() {}
-
-/// No headset waits on USB.
-pub fn usb_waiting() -> bool {
-    false
-}
-
-/// In the test's runtime directory, shared by the watcher and its child as on a real
-/// PC.
-pub fn notice_mark() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .or_else(config_home)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("prostir-notice")
-}
-
 /// In the settings directory (the fake PC has no Pictures folder).
-pub fn screenshot_dir() -> PathBuf {
+fn screenshot_dir() -> PathBuf {
     config_home()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("screenshots")
-}
-
-/// A new, empty file there, of a name no other file has (as on a real PC).
-pub fn screenshot_path() -> Result<PathBuf> {
-    let dir = screenshot_dir();
-    std::fs::create_dir_all(&dir)?;
-    for n in 1..100 {
-        let path = dir.join(format!("screenshot-{n}.png"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(_) => return Ok(path),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    anyhow::bail!("no free name for a screenshot in {dir:?}")
-}
-
-/// Whether `path` is a file with something in it.
-pub fn has_picture(path: &std::path::Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
 }

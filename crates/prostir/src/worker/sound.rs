@@ -17,7 +17,9 @@ use super::inbox::{Inbox, Mergeable};
 use super::timed;
 use crate::events::{Event, EventSink};
 use crate::platform::audio::{AudioOut, MicIn};
-use crate::platform::sound::{MicAvailability, OutputDevice, Route};
+use crate::platform::sound::{
+    HeadsetMic as _, MicAvailability, OutputDevice, Route, SoundToHeadset as _,
+};
 use crate::router::Router;
 
 /// How long starting the sound or the microphone may take, and letting it go.

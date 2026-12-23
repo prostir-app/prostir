@@ -2,6 +2,7 @@
 //! asked for, and what it made.
 
 use super::*;
+use crate::platform::sound::HeadsetMic;
 
 /// The PC's end of the headset microphone as the sessions' reader threads reach it:
 /// a piece goes in as it comes, without the control loop. Only the control loop
@@ -19,7 +20,7 @@ pub trait MicWriter: Send + Sync {
 
 impl MicWriter for MicIn {
     fn push(&self, pcm: &[u8]) {
-        Self::push(self, pcm);
+        HeadsetMic::push(self, pcm);
     }
 }
 

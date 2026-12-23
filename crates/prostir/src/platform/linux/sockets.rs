@@ -14,25 +14,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use prostir_proto::discovery::{MAX_QUERY, MIN_QUERY, QUERY_MAGIC};
 
+use super::sockets::{Sockets, Wake};
+
 /// The first descriptor passed in systemd's way.
 const FIRST: RawFd = 3;
-
-/// The sockets of the PC.
-pub struct Sockets {
-    /// Where connections come.
-    pub tcp: TcpListener,
-    /// Where discovery queries come; none with `--no-discovery`.
-    pub udp: Option<UdpSocket>,
-    /// A connection accepted already (by the light phase): set up before the rest.
-    pub first: Option<std::net::TcpStream>,
-}
-
-impl Sockets {
-    /// The TCP port connections come to.
-    pub fn port(&self) -> u16 {
-        self.tcp.local_addr().map_or(0, |a| a.port())
-    }
-}
 
 /// The sockets passed in systemd's way, if they were: `LISTEN_FDS` descriptors from 3
 /// on, for this process (`LISTEN_PID`). Which is which comes from its type (a stream
@@ -230,9 +215,8 @@ pub fn waker() -> io::Result<(Waker, Woken)> {
     ))
 }
 
-impl Waker {
-    /// Wakes the thread, now or as it next waits.
-    pub fn wake(&mut self) {
+impl Wake for Waker {
+    fn wake(&mut self) {
         use std::io::Write;
         let _ = self.0.write_all(b"x");
     }

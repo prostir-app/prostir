@@ -16,6 +16,7 @@ use std::time::Duration;
 use log::{info, warn};
 
 use super::process::{run, spawn_tied};
+use super::sound::DeviceVolume;
 use super::sound_events::{End, Indices, Reading, SoundSystem, Subscription};
 
 /// Prostir's output device for the headset (made in `linux/audio.rs`).
@@ -239,20 +240,22 @@ fn write_on(device: &Weak<Device>, asked: &mpsc::Receiver<Write>) {
 /// mute, so a level written here does not change what the headset gets.
 pub struct SinkVolume(Arc<Device>);
 
+#[cfg(all(test, not(feature = "fake-desktop")))]
 impl SinkVolume {
-    /// Where the PC can share its volume (see [`prepare`]).
-    pub fn open() -> Option<Self> {
-        (SHARES.load(Ordering::SeqCst) == 1).then(|| Self(Device::headset()))
-    }
-
     /// A volume for `device` (the harness's own).
-    #[cfg(all(test, not(feature = "fake-desktop")))]
     pub fn of(device: Arc<Device>) -> Self {
         Self(device)
     }
+}
+
+impl DeviceVolume for SinkVolume {
+    /// Where the PC can share its volume (see [`prepare`]).
+    fn open() -> Option<Self> {
+        (SHARES.load(Ordering::SeqCst) == 1).then(|| Self(Device::headset()))
+    }
 
     /// Puts the device at `level` percent, `muted` or not (soon, not by the return).
-    pub fn set(&self, level: u8, muted: bool) {
+    fn set(&self, level: u8, muted: bool) {
         self.0.set(level, muted);
     }
 
@@ -260,7 +263,7 @@ impl SinkVolume {
     /// it asked after that reading, or before any (so a new main headset is asked for
     /// the PC's level meanwhile, and a reading of a device made before, which this one
     /// replaced, is not taken over a newer write).
-    pub fn level(&self) -> Option<(u8, bool)> {
+    fn level(&self) -> Option<(u8, bool)> {
         let last = *self.0.last.lock().unwrap();
         let wanted = *self.0.wanted.lock().unwrap();
         match last {
@@ -273,7 +276,7 @@ impl SinkVolume {
 
     /// Whether a reading of the device taken after `writes` writes were done is old:
     /// the PC asked for another since, and that write's own echo comes after it.
-    pub fn outdated(&self, writes: u64) -> bool {
+    fn outdated(&self, writes: u64) -> bool {
         self.0.outdated(writes)
     }
 }

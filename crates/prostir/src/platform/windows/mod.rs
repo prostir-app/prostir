@@ -6,18 +6,210 @@
 //! virtual monitors' driver, CCD, DDA, WASAPI, `SendInput`, the named pipe, the
 //! sockets' watcher on `WSAEventSelect`); each step fills one part in.
 
-pub mod audio;
+mod audio;
 pub mod local_api;
-pub mod sockets;
-pub mod system;
+mod sockets;
+mod system;
 pub mod watcher;
+
+use std::io;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use crate::events::EventSink;
 use crate::i18n;
-use crate::platform::{Desktop, GpuDevices, Unusable};
+use crate::platform::sockets::Sockets;
+use crate::platform::{Desktop, GpuDevices, TrayStatus, Unusable};
 
-pub use system::*;
+/// Windows, as the core sees it.
+pub struct Os;
+
+impl crate::platform::Os for Os {
+    fn config_home() -> Option<PathBuf> {
+        system::config_home()
+    }
+
+    fn cache_home() -> Option<PathBuf> {
+        system::cache_home()
+    }
+
+    fn notice_mark() -> PathBuf {
+        system::notice_mark()
+    }
+
+    fn screenshot_dir() -> PathBuf {
+        system::screenshot_dir()
+    }
+
+    fn screenshot_path() -> Result<PathBuf> {
+        system::screenshot_path()
+    }
+
+    fn has_picture(path: &Path) -> bool {
+        system::has_picture(path)
+    }
+
+    fn encoder_drivers() -> Vec<String> {
+        system::encoder_drivers()
+    }
+
+    fn hostname() -> String {
+        system::hostname()
+    }
+
+    fn local_addresses() -> Vec<Ipv4Addr> {
+        system::local_addresses()
+    }
+
+    fn import_session_environment() {
+        system::import_session_environment();
+    }
+
+    fn clean_up_after_crash() {
+        system::clean_up_after_crash();
+    }
+
+    fn give_memory_back() {
+        system::give_memory_back();
+    }
+
+    /// Crash dumps are Windows Error Reporting's, and its settings are left as they are
+    /// for now.
+    fn no_core_dumps() {}
+
+    fn launch_context() -> crate::login::Started {
+        system::launch_context()
+    }
+
+    fn start_detached(command: Command) -> io::Result<Child> {
+        system::start_detached(command)
+    }
+
+    fn end_now(code: i32) -> ! {
+        system::end_now(code)
+    }
+
+    fn keep_adb_reverse(port: u16) {
+        system::keep_adb_reverse(port);
+    }
+
+    fn drop_adb_reverse() {
+        system::drop_adb_reverse();
+    }
+
+    fn usb_waiting() -> bool {
+        system::usb_waiting()
+    }
+
+    type Waker = sockets::Waker;
+    type Woken = sockets::Woken;
+
+    fn take_sockets() -> Result<Option<Sockets>> {
+        sockets::take()
+    }
+
+    fn open_sockets(port: u16, discovery: Option<u16>) -> Result<Sockets> {
+        sockets::open(port, discovery)
+    }
+
+    fn waker() -> io::Result<(Self::Waker, Self::Woken)> {
+        sockets::waker()
+    }
+
+    fn connection_or_wake(listener: &TcpListener, woken: &Self::Woken) -> io::Result<bool> {
+        sockets::connection_or_wake(listener, woken)
+    }
+
+    fn hung_up(socket: &TcpStream) -> bool {
+        sockets::hung_up(socket)
+    }
+
+    fn hang_up_or_wake(
+        socket: &TcpStream,
+        woken: &Self::Woken,
+        timeout: Duration,
+    ) -> io::Result<bool> {
+        sockets::hang_up_or_wake(socket, woken, timeout)
+    }
+
+    type Lock = system::Lock;
+
+    fn single_instance(role: &str) -> Result<Self::Lock> {
+        system::single_instance(role)
+    }
+
+    fn runs_already(e: &anyhow::Error) -> bool {
+        system::runs_already(e)
+    }
+
+    fn held_by(e: &anyhow::Error) -> Option<u32> {
+        system::held_by(e)
+    }
+
+    fn serving() -> Option<u32> {
+        system::serving()
+    }
+
+    fn watcher() -> Option<u32> {
+        system::watcher()
+    }
+
+    fn on_quit_request(
+        on_quit: impl FnOnce(&'static str) + Send + 'static,
+        on_window: impl Fn() + Send + 'static,
+    ) {
+        system::on_quit_request(on_quit, on_window);
+    }
+
+    /// Nothing ends the program by a time on Windows: nothing to end before.
+    fn quit_by() -> Option<Instant> {
+        None
+    }
+
+    fn wake_watcher() -> bool {
+        system::wake_watcher()
+    }
+
+    type AudioOut = audio::AudioOut;
+    type MicIn = audio::MicIn;
+    type SinkVolume = audio::SinkVolume;
+    type SoundWatcher = audio::Watcher;
+    type SoundSource = sound_source::Watcher;
+
+    fn watch_sound(events: EventSink, generation: u64) -> Option<Self::SoundWatcher> {
+        audio::watch(events, generation)
+    }
+
+    fn prepare_sound() {
+        audio::prepare();
+    }
+
+    type Tray = tray::Handle;
+
+    fn spawn_tray(events: EventSink) -> Option<Self::Tray> {
+        tray::spawn(events)
+    }
+
+    fn set_tray_status(tray: Option<&Self::Tray>, status: TrayStatus) {
+        tray::set_status(tray, status);
+    }
+
+    fn set_tray_battery(tray: Option<&Self::Tray>, battery: Option<(u8, bool)>) {
+        tray::set_battery(tray, battery);
+    }
+
+    fn set_tray_settings(tray: Option<&Self::Tray>, bitrate: u32, sharp: bool, counting: bool) {
+        tray::set_settings(tray, bitrate, sharp, counting);
+    }
+
+    fn set_tray_pairing(tray: Option<&Self::Tray>, code: Option<String>) {
+        tray::set_pairing(tray, code);
+    }
+}
 
 /// The desktop: not supported yet, said in the person's language.
 pub fn connect(_gpu: &GpuDevices) -> Result<Box<dyn Desktop>> {
@@ -28,19 +220,20 @@ pub fn connect(_gpu: &GpuDevices) -> Result<Box<dyn Desktop>> {
 }
 
 /// The app whose window plays sound: not followed yet.
-pub mod sound_source {
+mod sound_source {
     use std::sync::Arc;
 
+    use crate::platform::sound::FollowsSound;
     use crate::platform::{OutputKey, WindowList};
 
     pub struct Watcher;
 
-    impl Watcher {
-        pub fn start(_windows: Option<Arc<dyn WindowList>>) -> Self {
+    impl FollowsSound for Watcher {
+        fn start(_windows: Option<Arc<dyn WindowList>>) -> Self {
             Self
         }
 
-        pub fn output(&self) -> Option<OutputKey> {
+        fn output(&self) -> Option<OutputKey> {
             None
         }
     }
@@ -92,7 +285,7 @@ pub mod autostart {
 }
 
 /// The tray icon: not there yet.
-pub mod tray {
+mod tray {
     use crate::events::EventSink;
     use crate::platform::TrayStatus;
 

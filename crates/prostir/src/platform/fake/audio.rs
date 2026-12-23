@@ -15,7 +15,7 @@ use anyhow::Result;
 use prostir_proto::{AUDIO_CHANNELS, AUDIO_RATE};
 
 use crate::events::EventSink;
-use crate::platform::sound::{OutputDevice, Route};
+use crate::platform::sound::{DeviceVolume, HeadsetMic, OutputDevice, Route, SoundToHeadset};
 use crate::platform::sound_events::{self, End, Indices, Reading, SoundSystem, Subscription};
 
 pub use crate::platform::sound_events::Watcher;
@@ -29,10 +29,10 @@ pub struct AudioOut {
     sink: u32,
 }
 
-impl AudioOut {
+impl SoundToHeadset for AudioOut {
     /// Silence to the headset; with `PROSTIR_FAKE_NO_SOUND=1` the sound device
     /// cannot be made.
-    pub fn start(on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Result<Self> {
+    fn start(on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Result<Self> {
         if std::env::var_os("PROSTIR_FAKE_NO_SOUND").is_some_and(|v| v == "1") {
             anyhow::bail!("the fake desktop makes no sound device (PROSTIR_FAKE_NO_SOUND)");
         }
@@ -68,8 +68,17 @@ impl AudioOut {
     }
 
     /// Whether its device is still there (`sound-gone` removes it).
-    pub fn alive(&self) -> bool {
+    fn alive(&self) -> bool {
         system().sink == Some(self.sink)
+    }
+
+    /// Only in the headset.
+    fn route(&self) -> Route {
+        Route::HeadsetOnly
+    }
+
+    fn device(&self) -> OutputDevice {
+        OutputDevice("fake_headset".into())
     }
 }
 
@@ -108,17 +117,6 @@ impl Drop for AudioOut {
             sys.say("remove", "source", sink);
             sys.say("remove", "sink", sink);
         }
-    }
-}
-
-impl AudioOut {
-    /// Only in the headset.
-    pub fn route(&self) -> Route {
-        Route::HeadsetOnly
-    }
-
-    pub fn device(&self) -> OutputDevice {
-        OutputDevice("fake_headset".into())
     }
 }
 
@@ -237,8 +235,8 @@ pub struct MicIn {
     mic: u32,
 }
 
-impl MicIn {
-    pub fn start() -> Result<Self> {
+impl HeadsetMic for MicIn {
+    fn start() -> Result<Self> {
         let mut sys = system();
         let mic = sys.number();
         sys.mic = Some(mic);
@@ -251,19 +249,19 @@ impl MicIn {
     }
 
     /// Whether its device is still there (`sound-gone` removes it).
-    pub fn alive(&self) -> bool {
+    fn alive(&self) -> bool {
         system().mic == Some(self.mic)
     }
 
     /// Its device goes, for every share of it.
-    pub fn close(&self) {
+    fn close(&self) {
         let mut sys = system();
         if let Some(mic) = sys.mic.take_if(|m| *m == self.mic) {
             sys.say("remove", "source", mic);
         }
     }
 
-    pub fn push(&self, pcm: &[u8]) {
+    fn push(&self, pcm: &[u8]) {
         let before = self.got.fetch_add(pcm.len(), Ordering::Relaxed);
         // About once a second of mono sound.
         if before / 96_000 != (before + pcm.len()) / 96_000 {
@@ -275,7 +273,7 @@ impl MicIn {
     }
 
     /// Everything that comes is counted, recorded or not.
-    pub fn set_recording(&self, _on: bool) {}
+    fn set_recording(&self, _on: bool) {}
 }
 
 impl Drop for MicIn {
@@ -305,8 +303,8 @@ pub enum SinkVolume {
     Pactl(crate::platform::pulse::SinkVolume),
 }
 
-impl SinkVolume {
-    pub fn open() -> Option<Self> {
+impl DeviceVolume for SinkVolume {
+    fn open() -> Option<Self> {
         if real_pactl() {
             return crate::platform::pulse::SinkVolume::open().map(Self::Pactl);
         }
@@ -314,7 +312,7 @@ impl SinkVolume {
     }
 
     /// As `pactl` does it: the volume, then the mute, each a change of its own.
-    pub fn set(&self, level: u8, muted: bool) {
+    fn set(&self, level: u8, muted: bool) {
         if let Self::Pactl(v) = self {
             return v.set(level, muted);
         }
@@ -337,14 +335,14 @@ impl SinkVolume {
     }
 
     /// Where the device is now, if known.
-    pub fn level(&self) -> Option<(u8, bool)> {
+    fn level(&self) -> Option<(u8, bool)> {
         match self {
             Self::Memory => system().level,
             Self::Pactl(v) => v.level(),
         }
     }
 
-    pub fn outdated(&self, writes: u64) -> bool {
+    fn outdated(&self, writes: u64) -> bool {
         match self {
             Self::Memory => writes < system().writes,
             Self::Pactl(v) => v.outdated(writes),

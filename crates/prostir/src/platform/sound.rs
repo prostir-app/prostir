@@ -41,9 +41,13 @@
 //!   download button and a hint which device to pick.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Instant;
 
+use anyhow::Result;
 use prostir_proto::state::{self, ErrorCode, MicDevice};
+
+use crate::platform::{OutputKey, WindowList};
 
 /// Where the PC's sound plays while it goes to the headset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +163,70 @@ impl fmt::Display for SoundStatus {
             Some(MicAvailability::Failed(why)) => write!(f, ", no headset microphone: {why}"),
         }
     }
+}
+
+/// The PC's sound going to the headset while this exists (`Os::AudioOut`). Dropped,
+/// the sound is the PC's again.
+pub trait SoundToHeadset: Sized {
+    /// `on_sound` gets each slice of PC sound (raw PCM) as it is captured.
+    fn start(on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Result<Self>;
+
+    /// Whether the sound still reaches the headset. Looked at now and then: when the
+    /// sound system goes away nothing else tells (see `worker/sound.rs`).
+    fn alive(&self) -> bool;
+
+    /// Where the sound plays.
+    fn route(&self) -> Route;
+
+    /// The device the sound is captured from.
+    fn device(&self) -> OutputDevice;
+}
+
+/// The headset's microphone as a microphone of the PC while this exists (`Os::MicIn`).
+pub trait HeadsetMic: Sized {
+    /// An error that is a [`NeedsDriver`] says which driver the PC lacks for it.
+    fn start() -> Result<Self>;
+
+    /// Whether the microphone is still there. Looked at now and then: nothing else
+    /// tells (see `worker/sound.rs`).
+    fn alive(&self) -> bool;
+
+    /// Lets the microphone go, for every share of it.
+    fn close(&self);
+
+    /// Plays a slice of the headset's microphone into the PC microphone, if an app
+    /// records; dropped otherwise.
+    fn push(&self, pcm: &[u8]);
+
+    /// Whether some PC app records from the microphone, as the sound system said.
+    fn set_recording(&self, on: bool);
+}
+
+/// The level of the headset's sound device (`Os::SinkVolume`). Nothing here waits for
+/// the sound system.
+pub trait DeviceVolume: Sized {
+    /// None where the PC cannot share its volume.
+    fn open() -> Option<Self>;
+
+    /// Puts the device at `level` percent, `muted` or not (soon, not by the return).
+    fn set(&self, level: u8, muted: bool);
+
+    /// Where the device is, or was last asked to be, if known.
+    fn level(&self) -> Option<(u8, bool)>;
+
+    /// Whether a reading of the device taken after `writes` writes were done is old:
+    /// the PC asked for another since, and that write's own echo comes after it.
+    fn outdated(&self, writes: u64) -> bool;
+}
+
+/// Follows which output's window plays sound, while this exists (`Os::SoundSource`).
+pub trait FollowsSound {
+    /// Looks with `windows`, the desktop's list of windows; without one (a desktop with
+    /// no windows), nothing is ever found.
+    fn start(windows: Option<Arc<dyn WindowList>>) -> Self;
+
+    /// The output sound comes from, as last found.
+    fn output(&self) -> Option<OutputKey>;
 }
 
 /// What the sound system said, for the control loop.

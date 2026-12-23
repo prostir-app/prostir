@@ -8,22 +8,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 
 use anyhow::{Context, Result};
 
-/// The sockets of the PC.
-pub struct Sockets {
-    /// Where connections come.
-    pub tcp: TcpListener,
-    /// Where discovery queries come; none with `--no-discovery`.
-    pub udp: Option<UdpSocket>,
-    /// A connection accepted already (by the light phase): set up before the rest.
-    pub first: Option<TcpStream>,
-}
-
-impl Sockets {
-    /// The TCP port connections come to.
-    pub fn port(&self) -> u16 {
-        self.tcp.local_addr().map_or(0, |a| a.port())
-    }
-}
+use crate::platform::sockets::{Sockets, Wake};
 
 /// The sockets passed from the watcher: none yet.
 pub fn take() -> Result<Option<Sockets>> {
@@ -67,12 +52,8 @@ pub fn waker() -> io::Result<(Waker, Woken)> {
     ))
 }
 
-impl Waker {
-    #[expect(
-        clippy::needless_pass_by_ref_mut,
-        reason = "the same signature as Linux's, which writes to its pipe"
-    )]
-    pub fn wake(&mut self) {}
+impl Wake for Waker {
+    fn wake(&mut self) {}
 }
 
 /// Never reached: no [`Woken`] is ever made.

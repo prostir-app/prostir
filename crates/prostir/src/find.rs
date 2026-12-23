@@ -29,7 +29,7 @@
 //!   the same PC's answer again, which says that PC is still there (and nothing more:
 //!   the answer is a hint where to connect, trust comes from the handshake).
 //! - **Flooding.** The kernel drops what is not a whole query (a socket filter, see
-//!   `platform::sockets::filter_queries`). A query with this PC's tag is always looked
+//!   `filter_queries` in `platform/linux/sockets.rs`). A query with this PC's tag is always looked
 //!   at, and answered once for each nonce, [`OWN_ANSWERS_PER_SECOND`] a second at most
 //!   (a budget of their own: a flood of them needs the secret, and replays are answered
 //!   once). Of the rest, at most [`READ_PER_SOURCE`] a second from one address and

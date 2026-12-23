@@ -13,8 +13,9 @@ use anyhow::Result;
 use log::{debug, info, warn};
 
 use crate::platform::dialogs::Notice;
+use crate::platform::linux_sockets as sockets;
 use crate::platform::signals;
-use crate::platform::sockets::{self, Sockets};
+use crate::platform::sockets::Sockets;
 use crate::wake::{
     FIRST_WORDS, QUIT_ALL, QUIT_WAIT, RAN_WELL, Sorted, Sorter, Start, Wake,
     open_pairing_on_the_bus, pause_after, sort_linger,

@@ -11,14 +11,22 @@
 //! implementation per desktop, picked once when a session starts ([`connect`]), and
 //! the core holds it as a `Box<dyn Desktop>`. Everything else of the platform has one
 //! implementation per build: each operating system has a module of its own (`linux/`,
-//! picked with `cfg`) whose public items are re-exported here, so the core writes
-//! `platform::tray::spawn` and never names the OS.
+//! picked with `cfg`), and the core never names it.
+//!
+//! What the core asks of the operating system is one trait, [`Os`] (`os.rs`), which
+//! `linux::Os`, `windows::Os` and `fake::Os` implement, so every build checks every
+//! signature. The core calls it through the functions here (see `doors!`), which are
+//! made for the implementation built (`Here`): `platform::hostname()`. The groups not
+//! in the trait yet (`connect`, `autostart`, `notifications`, `dialogs`, `local_api`
+//! and `watcher`) are public items of the operating system's module, re-exported here;
+//! Linux's `local_api` and `watcher` are declared here instead.
 //!
 //! # A new operating system (Windows)
 //!
-//! `platform/windows/` is selected below next to `linux`; it provides what
-//! `linux/mod.rs` exports, with the same names and signatures (a skeleton for now,
-//! whose parts do nothing yet):
+//! `platform/windows/` is selected below next to `linux`; it implements [`Os`]
+//! (`os.rs` says what each function and type must do: the system, processes, sockets,
+//! lock, signals, sound and tray) and provides what is outside the trait, with the same
+//! names and signatures as on Linux (a skeleton for now, whose parts do nothing yet):
 //!
 //! - `connect`: the desktop, as a [`Desktop`] with its [`Output`]s, [`Windows`] and
 //!   [`Pointer`]: making and removing virtual monitors, showing the PC's own displays,
@@ -26,18 +34,7 @@
 //!   ([`FrameSource`]: GStreamer source elements, or an `appsrc` named `src` that
 //!   [`Output::attach`] feeds). How the contract says what Windows does differently is
 //!   in `contract.rs`.
-//! - `audio`: `AudioOut` (PC sound to the headset, as a default output device while it
-//!   exists: its `route` and the `device` it is captured from), `MicIn` (the headset
-//!   microphone as the default input: `push`, `set_recording`), `SinkVolume` (the
-//!   level of the headset's device: `open`, `set`, `level`, `outdated`; none of them
-//!   waits for the sound system), `watch` (a `Watcher` that sends the sound system's
-//!   changes as events, without polling), `prepare` (finds out at start, off the
-//!   control loop, whether the volume can be shared), `restore_after_crash`. The
-//!   types they share are in `sound.rs`.
-//! - `sound_source::Watcher` (`start`, `output`): the output whose window plays sound.
 //! - `notifications::watch`: the PC's desktop notifications, as text.
-//! - `tray`: `spawn`, `Handle`, `set_status`, `set_battery`, `set_settings`,
-//!   `set_pairing`; the tray menu also turns autostart on and off.
 //! - `autostart`: `available`, `enabled`, `set` (starting with the session), `first_start`
 //!   (on by default), `refresh`,
 //!   `quit_until_login`, `start_service`, `socket_waits` (what holds the sockets
@@ -48,39 +45,23 @@
 //!   `notify_and_wait` and `notify_within` (desktop notifications), `notice` (a notification with
 //!   buttons, as a `Notice`: `wait` for news, then `check` what was said; the
 //!   watcher sleeps on its descriptor where it has one).
-//! - System: `config_home`, `single_instance` (a `Lock`, with `runs_already` and
-//!   `held_by` for who holds it) and `watcher`, `clean_up_after_crash`,
-//!   `give_memory_back`, `hostname`, `local_addresses`, `screenshot_path`,
-//!   `import_session_environment`, `end_now`. The private runtime dir, and running a
-//!   program with a time limit, stay inside the platform.
-//! - Processes: `on_quit_request` (the system asks the program to quit: signals on
-//!   Linux), `launch_context` (who started this process, for a bare `prostir` at
-//!   login), `wake_watcher` (the sleeping watcher opens the window), `start_detached`
-//!   (a program apart from this terminal).
-//! - `sockets` (`Sockets`, `take`, `open`, `hung_up`, and `waker` with
-//!   `connection_or_wake` for the listening thread and `hang_up_or_wake` for a
-//!   connection waiting for a code typed in the settings window): the sockets passed
-//!   from outside or opened here. Windows passes inherited sockets in
-//!   `PROSTIR_SOCKETS` instead of `LISTEN_FDS`.
 //! - `watcher` (`watch`, `sort`): the sockets' watcher, which sleeps on the sockets
 //!   and starts the full program with them (without `fork` on Windows); when it
 //!   starts it and what it answers meanwhile are `crate::wake`'s rules.
-//! - `keep_adb_reverse`: a headset on USB reaches the PC through 127.0.0.1. A service
-//!   of the operating system started once, not part of the desktop (see `contract.rs`);
-//!   `drop_adb_reverse` removes what it set up, as the program quits.
 //!
 //! The network belongs to the operating system, not to the desktop: `net.rs` holds
 //! it for every desktop, the fake one too, with a part for each operating system. So
 //! does the PC's Wi-Fi (`wifi.rs`). What every Unix platform shares is under
-//! `cfg(unix)`: signals, the lock file and processes in `posix/`; the sockets in
-//! systemd's way and their watcher in modules of their own here, since they also hold
-//! what only Linux has.
+//! `cfg(unix)`: signals, the lock file and processes in `posix/`. The sockets' watcher
+//! is there too, in a module of its own here, but works only with Linux's sockets.
 //!
-//! The D-Bus local API and the `pactl` sound modules are files in `linux/`, but are
-//! declared here by path: the fake desktop uses them too, and it is built without the
-//! `linux` module.
+//! The sockets in systemd's way, the D-Bus local API and the `pactl` sound modules are
+//! files in `linux/`, but are declared here by path: the fake desktop uses them too, and
+//! it is built without the `linux` module.
 //!
 //! The compiler checks the list: the core does not build until everything is there.
+//! For what is in [`Os`] it checks the signatures too, in every build; a mismatch in
+//! the rest shows only where the core's call does not fit.
 //! `fake/` is the smallest complete example: a desktop that exists only in memory,
 //! which the end-to-end tests build in place of the real platform.
 //!
@@ -93,10 +74,18 @@
 //! pick it in `linux/desktop.rs`. Sound, notifications, the tray, dialogs and the
 //! system part are the same on every Linux desktop.
 
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::Instant;
+
 use anyhow::{Result, bail};
 
 mod contract;
 pub use contract::*;
+
+mod os;
+pub use os::Os;
 
 // The sound part of the contract, and following the sound system's changes (the same
 // loop for PipeWire's `pactl subscribe` and the fake desktop's). Windows (step 11c)
@@ -107,14 +96,8 @@ pub use contract::*;
 #[cfg(unix)]
 mod posix;
 #[cfg(unix)]
-use posix::{lock, process};
-#[cfg(unix)]
-pub use process::{launch_context, no_core_dumps, start_detached, wake_watcher};
+use posix::{lock, process, signals};
 
-/// Windows: crash dumps are Windows Error Reporting's, and its settings are left as
-/// they are for now.
-#[cfg(not(unix))]
-pub fn no_core_dumps() {}
 #[cfg(target_os = "linux")]
 #[path = "linux/pulse.rs"]
 mod pulse;
@@ -134,11 +117,19 @@ mod linux;
     feature = "desktop",
     not(feature = "fake-desktop")
 ))]
+use linux::Os as Here;
+#[cfg(all(
+    target_os = "linux",
+    feature = "desktop",
+    not(feature = "fake-desktop")
+))]
 pub use linux::*;
 
 // Windows: a skeleton with every name the core uses, none of which does anything yet.
 #[cfg(all(windows, feature = "desktop", not(feature = "fake-desktop")))]
 mod windows;
+#[cfg(all(windows, feature = "desktop", not(feature = "fake-desktop")))]
+use windows::Os as Here;
 #[cfg(all(windows, feature = "desktop", not(feature = "fake-desktop")))]
 pub use windows::*;
 
@@ -147,7 +138,122 @@ pub use windows::*;
 #[cfg(feature = "fake-desktop")]
 mod fake;
 #[cfg(feature = "fake-desktop")]
+use fake::Os as Here;
+#[cfg(feature = "fake-desktop")]
 pub use fake::*;
+
+/// Functions of this module that call the ones of [`Os`] for the operating system built
+/// for: the core's way to them. Each says its signature again, which the compiler
+/// checks against the trait in every build.
+macro_rules! doors {
+    ($(fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)? = $of_os:ident;)*) => {$(
+        pub fn $name($($arg: $ty),*) $(-> $ret)? {
+            <Here as Os>::$of_os($($arg),*)
+        }
+    )*};
+}
+
+// The system.
+doors! {
+    fn config_home() -> Option<PathBuf> = config_home;
+    fn cache_home() -> Option<PathBuf> = cache_home;
+    fn notice_mark() -> PathBuf = notice_mark;
+    fn screenshot_dir() -> PathBuf = screenshot_dir;
+    fn screenshot_path() -> Result<PathBuf> = screenshot_path;
+    fn has_picture(path: &Path) -> bool = has_picture;
+    fn encoder_drivers() -> Vec<String> = encoder_drivers;
+    fn hostname() -> String = hostname;
+    fn local_addresses() -> Vec<Ipv4Addr> = local_addresses;
+    fn import_session_environment() = import_session_environment;
+    fn clean_up_after_crash() = clean_up_after_crash;
+    fn give_memory_back() = give_memory_back;
+    fn no_core_dumps() = no_core_dumps;
+    fn launch_context() -> crate::login::Started = launch_context;
+    fn start_detached(command: Command) -> std::io::Result<Child> = start_detached;
+    fn end_now(code: i32) -> ! = end_now;
+    fn keep_adb_reverse(port: u16) = keep_adb_reverse;
+    fn drop_adb_reverse() = drop_adb_reverse;
+    fn usb_waiting() -> bool = usb_waiting;
+}
+
+/// The sockets a headset reaches the PC through.
+pub mod sockets {
+    use std::io;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    use anyhow::Result;
+
+    use super::{Here, Os};
+
+    pub use super::os::{Sockets, Wake};
+
+    pub type Waker = <Here as Os>::Waker;
+    pub type Woken = <Here as Os>::Woken;
+
+    doors! {
+        fn take() -> Result<Option<Sockets>> = take_sockets;
+        fn open(port: u16, discovery: Option<u16>) -> Result<Sockets> = open_sockets;
+        fn waker() -> io::Result<(Waker, Woken)> = waker;
+        fn connection_or_wake(listener: &TcpListener, woken: &Woken) -> io::Result<bool> = connection_or_wake;
+        fn hung_up(socket: &TcpStream) -> bool = hung_up;
+        fn hang_up_or_wake(socket: &TcpStream, woken: &Woken, timeout: Duration) -> io::Result<bool> = hang_up_or_wake;
+    }
+}
+
+// The lock of the one Prostir of a user.
+pub type Lock = <Here as Os>::Lock;
+doors! {
+    fn single_instance(role: &str) -> Result<Lock> = single_instance;
+    fn runs_already(e: &anyhow::Error) -> bool = runs_already;
+    fn held_by(e: &anyhow::Error) -> Option<u32> = held_by;
+    fn serving() -> Option<u32> = serving;
+    fn watcher() -> Option<u32> = watcher;
+}
+
+// Signals, or what the system has in their place.
+doors! {
+    fn on_quit_request(on_quit: impl FnOnce(&'static str) + Send + 'static, on_window: impl Fn() + Send + 'static) = on_quit_request;
+    fn quit_by() -> Option<Instant> = quit_by;
+    fn wake_watcher() -> bool = wake_watcher;
+}
+
+/// The sound system: the PC's sound to the headset, its microphone and its volume.
+pub mod audio {
+    use super::{Here, Os};
+    use crate::events::EventSink;
+
+    pub type AudioOut = <Here as Os>::AudioOut;
+    pub type MicIn = <Here as Os>::MicIn;
+    pub type SinkVolume = <Here as Os>::SinkVolume;
+    pub type Watcher = <Here as Os>::SoundWatcher;
+
+    doors! {
+        fn watch(events: EventSink, generation: u64) -> Option<Watcher> = watch_sound;
+        fn prepare() = prepare_sound;
+    }
+}
+
+/// The output whose window plays sound.
+pub mod sound_source {
+    pub type Watcher = <super::Here as super::Os>::SoundSource;
+}
+
+/// The tray icon.
+pub mod tray {
+    use super::{Here, Os, TrayStatus};
+    use crate::events::EventSink;
+
+    pub type Handle = <Here as Os>::Tray;
+
+    doors! {
+        fn spawn(events: EventSink) -> Option<Handle> = spawn_tray;
+        fn set_status(tray: Option<&Handle>, status: TrayStatus) = set_tray_status;
+        fn set_battery(tray: Option<&Handle>, battery: Option<(u8, bool)>) = set_tray_battery;
+        fn set_settings(tray: Option<&Handle>, bitrate: u32, sharp: bool, counting: bool) = set_tray_settings;
+        fn set_pairing(tray: Option<&Handle>, code: Option<String>) = set_tray_pairing;
+    }
+}
 
 // The connection to the headset, the same with the fake desktop as with a real one.
 mod net;
@@ -156,48 +262,16 @@ pub use net::*;
 // The PC's own Wi-Fi, for diagnostics (the fake desktop's from its environment).
 pub mod wifi;
 
-// Signals that ask the program to quit, the same on every Linux desktop and the fake one.
-// `on_quit_request` is what every operating system has: Windows asks a program to
-// quit with window messages and console events, not signals.
-#[cfg(unix)]
-pub use posix::signals;
-#[cfg(unix)]
-pub use signals::quit_by;
-#[cfg(unix)]
-pub use signals::quit_on_signals as on_quit_request;
-
-/// No signal ends the program by a time on Windows: nothing to end before.
-#[cfg(not(unix))]
-pub fn quit_by() -> Option<std::time::Instant> {
-    None
-}
-
-// The sockets a headset reaches the PC through, opened here or passed from outside
-// (systemd, the sockets' watcher), the same with the fake desktop as with a real one.
-#[cfg(unix)]
-pub mod sockets;
+// The sockets of Linux, opened here or passed from outside (systemd, the sockets'
+// watcher), the same with the fake desktop as with a real one.
+#[cfg(target_os = "linux")]
+#[path = "linux/sockets.rs"]
+mod linux_sockets;
 
 // The sockets' watcher, which holds them while the full program does not run (the
 // rules of when it starts it are `crate::wake`'s).
 #[cfg(unix)]
 pub mod watcher;
-
-// The lock file of the one Prostir of a user.
-#[cfg(unix)]
-pub use lock::{Lock, held_by, is_held as runs_already};
-
-/// Ends the process at once, without the exit handlers of the libraries it loaded:
-/// for a thread left inside one of them (a probe of an encoder that hangs in its
-/// driver), which those handlers would tear down under it. What is kept is saved
-/// before.
-#[cfg(unix)]
-pub fn end_now(code: i32) -> ! {
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().flush();
-    // SAFETY: `_exit` ends the process; nothing of it runs after.
-    unsafe { libc::_exit(code) }
-}
 
 // The local API on the session bus, the same on every Linux desktop and the fake one.
 #[cfg(target_os = "linux")]

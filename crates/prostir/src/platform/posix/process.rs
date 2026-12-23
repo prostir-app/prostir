@@ -1,6 +1,7 @@
 //! Processes: running other programs to the end within a time limit ([`run`]), or for
 //! as long as Prostir runs ([`spawn_tied`]), who started this one
-//! ([`launch_context`]), and no core dumps of it ([`no_core_dumps`]). Shared by the
+//! ([`launch_context`]), no core dumps of it ([`no_core_dumps`]), and its end at once
+//! ([`end_now`]). Shared by the
 //! Linux platform and the fake desktop (a test's stand-in `pactl`, the start at login).
 
 use std::io::{ErrorKind, Read};
@@ -79,6 +80,18 @@ pub fn start_detached(mut command: Command) -> std::io::Result<Child> {
         });
     }
     command.spawn()
+}
+
+/// Ends the process at once, without the exit handlers of the libraries it loaded:
+/// for a thread left inside one of them (a probe of an encoder that hangs in its
+/// driver), which those handlers would tear down under it. What is kept is saved
+/// before.
+pub fn end_now(code: i32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    // SAFETY: `_exit` ends the process; nothing of it runs after.
+    unsafe { libc::_exit(code) }
 }
 
 /// Runs a program to the end like `Command::output` (no input, its output and errors
