@@ -258,6 +258,22 @@ pub mod sound_source {
     pub type Watcher = <super::Here as super::Os>::SoundSource;
 }
 
+/// The tray icon.
+pub mod tray {
+    use super::{Here, Os, TrayStatus};
+    use crate::events::EventSink;
+
+    pub type Handle = <Here as Os>::Tray;
+
+    doors! {
+        fn spawn(events: EventSink) -> Option<Handle> = spawn_tray;
+        fn set_status(tray: Option<&Handle>, status: TrayStatus) = set_tray_status;
+        fn set_battery(tray: Option<&Handle>, battery: Option<(u8, bool)>) = set_tray_battery;
+        fn set_settings(tray: Option<&Handle>, bitrate: u32, sharp: bool, counting: bool) = set_tray_settings;
+        fn set_pairing(tray: Option<&Handle>, code: Option<String>) = set_tray_pairing;
+    }
+}
+
 // The connection to the headset, the same with the fake desktop as with a real one.
 mod net;
 pub use net::*;

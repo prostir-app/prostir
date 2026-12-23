@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use super::TrayStatus;
 use super::sound::{DeviceVolume, FollowsSound, HeadsetMic, SoundToHeadset};
 use crate::events::EventSink;
 
@@ -219,4 +220,25 @@ pub trait Os {
 
     /// Finds out, off the control loop, whether the PC can share its volume.
     fn prepare_sound();
+
+    // The tray icon.
+
+    /// The icon shown; the core holds it as an `Option` (a desktop may have no tray).
+    type Tray;
+
+    /// Shows the icon, whose clicks go to `events`; none when the desktop has no tray.
+    fn spawn_tray(events: EventSink) -> Option<Self::Tray>;
+
+    /// Updates what the tray shows.
+    fn set_tray_status(tray: Option<&Self::Tray>, status: TrayStatus);
+
+    /// The headset's battery as it last reported it: percent, charging (`None`: no
+    /// headset).
+    fn set_tray_battery(tray: Option<&Self::Tray>, battery: Option<(u8, bool)>);
+
+    /// The settings to show: quality in Mbit/s, the text preset, the counter.
+    fn set_tray_settings(tray: Option<&Self::Tray>, bitrate: u32, sharp: bool, counting: bool);
+
+    /// Shows (or hides) the pairing code in the tray.
+    fn set_tray_pairing(tray: Option<&Self::Tray>, code: Option<String>);
 }

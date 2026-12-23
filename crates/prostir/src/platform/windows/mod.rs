@@ -23,7 +23,7 @@ use anyhow::Result;
 use crate::events::EventSink;
 use crate::i18n;
 use crate::platform::sockets::Sockets;
-use crate::platform::{Desktop, GpuDevices, Unusable};
+use crate::platform::{Desktop, GpuDevices, TrayStatus, Unusable};
 
 /// Windows, as the core sees it.
 pub struct Os;
@@ -187,6 +187,28 @@ impl crate::platform::Os for Os {
     fn prepare_sound() {
         audio::prepare();
     }
+
+    type Tray = tray::Handle;
+
+    fn spawn_tray(events: EventSink) -> Option<Self::Tray> {
+        tray::spawn(events)
+    }
+
+    fn set_tray_status(tray: Option<&Self::Tray>, status: TrayStatus) {
+        tray::set_status(tray, status);
+    }
+
+    fn set_tray_battery(tray: Option<&Self::Tray>, battery: Option<(u8, bool)>) {
+        tray::set_battery(tray, battery);
+    }
+
+    fn set_tray_settings(tray: Option<&Self::Tray>, bitrate: u32, sharp: bool, counting: bool) {
+        tray::set_settings(tray, bitrate, sharp, counting);
+    }
+
+    fn set_tray_pairing(tray: Option<&Self::Tray>, code: Option<String>) {
+        tray::set_pairing(tray, code);
+    }
 }
 
 /// The desktop: not supported yet, said in the person's language.
@@ -263,7 +285,7 @@ pub mod autostart {
 }
 
 /// The tray icon: not there yet.
-pub mod tray {
+mod tray {
     use crate::events::EventSink;
     use crate::platform::TrayStatus;
 

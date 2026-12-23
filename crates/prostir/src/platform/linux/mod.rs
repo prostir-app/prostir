@@ -14,7 +14,7 @@ mod screenshot;
 mod sound_source;
 mod sway;
 mod system;
-pub mod tray;
+mod tray;
 mod usb;
 mod wlroots;
 
@@ -28,7 +28,7 @@ use anyhow::Result;
 
 use crate::events::EventSink;
 use crate::platform::sockets::Sockets;
-use crate::platform::{linux_sockets, lock, process, signals};
+use crate::platform::{TrayStatus, linux_sockets, lock, process, signals};
 
 pub use desktop::connect;
 pub use system::{run, run_until};
@@ -193,6 +193,28 @@ impl crate::platform::Os for Os {
 
     fn prepare_sound() {
         audio::prepare();
+    }
+
+    type Tray = tray::Handle;
+
+    fn spawn_tray(events: EventSink) -> Option<Self::Tray> {
+        tray::spawn(events)
+    }
+
+    fn set_tray_status(tray: Option<&Self::Tray>, status: TrayStatus) {
+        tray::set_status(tray, status);
+    }
+
+    fn set_tray_battery(tray: Option<&Self::Tray>, battery: Option<(u8, bool)>) {
+        tray::set_battery(tray, battery);
+    }
+
+    fn set_tray_settings(tray: Option<&Self::Tray>, bitrate: u32, sharp: bool, counting: bool) {
+        tray::set_settings(tray, bitrate, sharp, counting);
+    }
+
+    fn set_tray_pairing(tray: Option<&Self::Tray>, code: Option<String>) {
+        tray::set_pairing(tray, code);
     }
 }
 
