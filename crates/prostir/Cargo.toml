@@ -84,9 +84,18 @@ zbus.workspace = true
 # A reply for a D-Bus method that waits for the control loop (the local API).
 async-channel = "2"
 
-# Where Windows keeps a user's settings (the known folder of roaming application data).
+# The system's functions of `platform/windows`: the user's folders, the lock and
+# whose it is.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_UI_Shell", "Win32_System_Com"] }
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
 
 # The Linux desktops (feature `desktop`): Wayland, PipeWire, GPU buffers, the tray on
 # the session bus. On Windows the feature turns none of them on.

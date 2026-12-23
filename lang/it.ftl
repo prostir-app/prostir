@@ -290,9 +290,16 @@ pc-autostart-add-to-the-sway-config = Perché Prostir attenda il visore dopo l'a
 pc-windows-no-sound-to-the-headset-yet = Su Windows l'audio del PC non va ancora al visore
 pc-windows-no-microphone-yet = Su Windows il microfono del visore non arriva ancora
 
-## src/platform/windows/system.rs
+## src/platform/windows/lock.rs
+
+pc-windows-the-lock-is-not-this-users = Un altro programma occupa il nome del blocco di Prostir, quindi Prostir non può avviarsi. Chiudi quel programma o riavvia il PC.
+
+## src/platform/windows/sockets.rs
 
 pc-windows-does-not-run-yet = Prostir non funziona ancora su Windows
+
+## src/platform/windows/system.rs
+
 pc-windows-no-screenshots-yet = Su Windows gli screenshot non si fanno ancora
 
 ## src/platform/windows/watcher.rs

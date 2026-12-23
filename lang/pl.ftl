@@ -294,9 +294,16 @@ pc-autostart-add-to-the-sway-config = Aby Prostir czekał na gogle po zalogowani
 pc-windows-no-sound-to-the-headset-yet = Dźwięk komputera nie trafia jeszcze do gogli w systemie Windows
 pc-windows-no-microphone-yet = Mikrofon gogli nie dociera jeszcze do systemu Windows
 
-## src/platform/windows/system.rs
+## src/platform/windows/lock.rs
+
+pc-windows-the-lock-is-not-this-users = Inny program zajął nazwę blokady Prostir, więc Prostir nie może się uruchomić. Zamknij ten program lub uruchom komputer ponownie.
+
+## src/platform/windows/sockets.rs
 
 pc-windows-does-not-run-yet = Prostir nie działa jeszcze w systemie Windows
+
+## src/platform/windows/system.rs
+
 pc-windows-no-screenshots-yet = Zrzuty ekranu nie są jeszcze robione w systemie Windows
 
 ## src/platform/windows/watcher.rs

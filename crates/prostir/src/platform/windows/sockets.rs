@@ -6,13 +6,17 @@
 use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
+use crate::i18n::t;
 use crate::platform::sockets::{Sockets, Wake};
 
-/// The sockets passed from the watcher: none yet.
+/// The sockets passed from the watcher: none yet. Every way `prostir serve` can start
+/// asks for them first, so while Windows has no desktop, watcher and local API it ends
+/// here, saying so, before it takes the lock, a port or anything else. Once those are
+/// there, this returns what was passed.
 pub fn take() -> Result<Option<Sockets>> {
-    Ok(None)
+    bail!("{}", t("pc-windows-does-not-run-yet"))
 }
 
 /// Opens the sockets here: TCP on `port`, and UDP on `discovery` (none: no discovery).

@@ -288,9 +288,16 @@ pc-autostart-add-to-the-sway-config = Щоб Prostir чекав на шолом 
 pc-windows-no-sound-to-the-headset-yet = У Windows звук ПК ще не передається на шолом
 pc-windows-no-microphone-yet = У Windows мікрофон шолома ще не працює
 
-## src/platform/windows/system.rs
+## src/platform/windows/lock.rs
+
+pc-windows-the-lock-is-not-this-users = Інша програма зайняла ім'я блокування Prostir, тому Prostir не може запуститися. Закрийте ту програму або перезавантажте ПК.
+
+## src/platform/windows/sockets.rs
 
 pc-windows-does-not-run-yet = Prostir ще не працює у Windows
+
+## src/platform/windows/system.rs
+
 pc-windows-no-screenshots-yet = У Windows Prostir ще не робить знімків моніторів
 
 ## src/platform/windows/watcher.rs
