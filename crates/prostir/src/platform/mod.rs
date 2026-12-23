@@ -96,6 +96,7 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::Instant;
 
 use anyhow::{Result, bail};
 
@@ -114,9 +115,7 @@ pub use os::Os;
 #[cfg(unix)]
 mod posix;
 #[cfg(unix)]
-use posix::{lock, process};
-#[cfg(unix)]
-pub use process::wake_watcher;
+use posix::{lock, process, signals};
 
 #[cfg(target_os = "linux")]
 #[path = "linux/pulse.rs"]
@@ -231,28 +230,19 @@ doors! {
     fn watcher() -> Option<u32> = watcher;
 }
 
+// Signals, or what the system has in their place.
+doors! {
+    fn on_quit_request(on_quit: impl FnOnce(&'static str) + Send + 'static, on_window: impl Fn() + Send + 'static) = on_quit_request;
+    fn quit_by() -> Option<Instant> = quit_by;
+    fn wake_watcher() -> bool = wake_watcher;
+}
+
 // The connection to the headset, the same with the fake desktop as with a real one.
 mod net;
 pub use net::*;
 
 // The PC's own Wi-Fi, for diagnostics (the fake desktop's from its environment).
 pub mod wifi;
-
-// Signals that ask the program to quit, the same on every Linux desktop and the fake one.
-// `on_quit_request` is what every operating system has: Windows asks a program to
-// quit with window messages and console events, not signals.
-#[cfg(unix)]
-pub use posix::signals;
-#[cfg(unix)]
-pub use signals::quit_by;
-#[cfg(unix)]
-pub use signals::quit_on_signals as on_quit_request;
-
-/// No signal ends the program by a time on Windows: nothing to end before.
-#[cfg(not(unix))]
-pub fn quit_by() -> Option<std::time::Instant> {
-    None
-}
 
 // The sockets of Linux, opened here or passed from outside (systemd, the sockets'
 // watcher), the same with the fake desktop as with a real one.

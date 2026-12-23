@@ -13,7 +13,7 @@ use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
@@ -172,4 +172,21 @@ pub trait Os {
 
     /// The sockets' watcher of this user, if one runs: its process id.
     fn watcher() -> Option<u32>;
+
+    // Signals, or what the system has in their place.
+
+    /// Calls `on_quit` once the system asks the program to quit, with what asked for the
+    /// log, and `on_window` each time another Prostir asks for the settings window.
+    fn on_quit_request(
+        on_quit: impl FnOnce(&'static str) + Send + 'static,
+        on_window: impl Fn() + Send + 'static,
+    );
+
+    /// When the program leaves at the latest since the system asked it to quit, for what
+    /// quitting waits for to end before; none where nothing asked, or nothing presses.
+    fn quit_by() -> Option<Instant>;
+
+    /// Wakes the sockets' watcher of this user for the settings window: whether one runs
+    /// and was told.
+    fn wake_watcher() -> bool;
 }

@@ -16,15 +16,13 @@ use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
 use crate::i18n;
 use crate::platform::sockets::Sockets;
 use crate::platform::{Desktop, GpuDevices, Unusable};
-
-pub use system::{on_quit_request, wake_watcher};
 
 /// Windows, as the core sees it.
 pub struct Os;
@@ -157,6 +155,22 @@ impl crate::platform::Os for Os {
 
     fn watcher() -> Option<u32> {
         system::watcher()
+    }
+
+    fn on_quit_request(
+        on_quit: impl FnOnce(&'static str) + Send + 'static,
+        on_window: impl Fn() + Send + 'static,
+    ) {
+        system::on_quit_request(on_quit, on_window);
+    }
+
+    /// Nothing ends the program by a time on Windows: nothing to end before.
+    fn quit_by() -> Option<Instant> {
+        None
+    }
+
+    fn wake_watcher() -> bool {
+        system::wake_watcher()
     }
 }
 

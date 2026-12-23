@@ -53,12 +53,12 @@ use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
 use super::sockets::Sockets;
-use super::{linux_sockets, lock, process};
+use super::{linux_sockets, lock, process, signals};
 
 pub use desktop::connect;
 
@@ -240,6 +240,21 @@ impl crate::platform::Os for Os {
     /// The fake sockets' watcher with these settings, if one runs: its process id.
     fn watcher() -> Option<u32> {
         lock::holder(&config_home()?.join("prostir-fake.lock"), "watcher")
+    }
+
+    fn on_quit_request(
+        on_quit: impl FnOnce(&'static str) + Send + 'static,
+        on_window: impl Fn() + Send + 'static,
+    ) {
+        signals::quit_on_signals(on_quit, on_window);
+    }
+
+    fn quit_by() -> Option<Instant> {
+        signals::quit_by()
+    }
+
+    fn wake_watcher() -> bool {
+        process::wake_watcher()
     }
 }
 
