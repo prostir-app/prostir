@@ -33,7 +33,7 @@ zbus.workspace = true
 [dev-dependencies]
 # Pictures of every page without a screen: kittest renders with wgpu (lavapipe or the
 # graphics card), only in tests.
-egui_kittest = { version = "0.37", features = ["wgpu", "snapshot", "eframe"] }
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot", "eframe"] }
 
 [lints]
 workspace = true
