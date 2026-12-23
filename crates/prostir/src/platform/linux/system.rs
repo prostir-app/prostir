@@ -1,5 +1,5 @@
 //! Linux system bits that do not depend on the desktop: files, the single instance,
-//! memory; programs run with a time limit (shared, in `platform/process.rs`).
+//! memory; programs run with a time limit (shared, in `platform/posix/process.rs`).
 
 use std::ffi::OsStr;
 use std::net::Ipv4Addr;

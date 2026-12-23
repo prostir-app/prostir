@@ -1,6 +1,6 @@
 //! Silence to the headset; the headset microphone goes nowhere; a sound system in
 //! memory whose changes are written as `pactl subscribe` lines, so the real watcher
-//! (`platform/sound_events.rs`) follows it.
+//! (`platform/linux/sound_events.rs`) follows it.
 //!
 //! Every slice of sound starts with the `CLOCK_MONOTONIC` time it was made, in
 //! nanoseconds (`u64`, little-endian): a fake headset on the same machine reads how

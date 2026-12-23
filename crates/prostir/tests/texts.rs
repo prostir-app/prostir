@@ -442,8 +442,8 @@ fn the_scan_finds_a_text_and_only_a_text() {
 fn only_the_windows_part_has_its_errors_read() {
     for call in WINDOWS_CALLS {
         assert!(calls("src/platform/windows/system.rs").contains(call));
-        assert!(!calls("src/platform/lock.rs").contains(call));
+        assert!(!calls("src/platform/posix/lock.rs").contains(call));
     }
     assert!(calls("src/platform/windows/system.rs").contains(&"notify("));
-    assert!(calls("src/platform/lock.rs").contains(&"notify("));
+    assert!(calls("src/platform/posix/lock.rs").contains(&"notify("));
 }
