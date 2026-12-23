@@ -25,7 +25,7 @@ one Cargo workspace. Licence GPL-3.0-or-later with an additional permission
 | `crates/prostir-layout` | Where monitors go. Vector maths only, no I/O, no OS code. Shared by PC and headset. |
 | `crates/prostir-api` | Local API types: requests, replies, events, state. `LOCAL-API.md` describes it (`ctl`, D-Bus, MCP). |
 | `crates/prostir-lang` | Translation engine (Fluent) and built-in language files. |
-| `crates/prostir` | PC program. `src/platform/{linux,windows,fake}` hold the OS parts. |
+| `crates/prostir` | PC program. `src/platform/{posix,linux,windows,fake}` hold the OS parts. |
 | `crates/prostir-window` | PC settings window (library of `prostir`). |
 | `crates/prostir-client` | Headset app. Core (model, rules, menu logic) runs on any OS; shell (`main_loop`, `platform`, decoders) is Android's. |
 | `crates/prostir-testkit` | Fake headset, fake PC, `prostir-probe`, `prostir-trust`. |

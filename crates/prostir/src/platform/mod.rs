@@ -101,9 +101,9 @@ pub use contract::*;
 // The sound part of the contract, and following the sound system's changes (the same
 // loop for PipeWire's `pactl subscribe` and the fake desktop's). Windows (step 11c)
 // hears of its devices' changes from the system itself (`IMMNotificationClient`,
-// `IAudioEndpointVolumeCallback`) and needs none of the `unix` modules: the loop of
-// `sound_events` reads lines from a pipe, `pulse` runs `pactl`, `process` other
-// programs.
+// `IAudioEndpointVolumeCallback`) and needs none of these modules: the loop of
+// `sound_events` reads lines from a pipe and `pulse` runs `pactl` (both only on Linux),
+// `process` runs other programs (on every Unix system).
 #[cfg(unix)]
 mod posix;
 #[cfg(unix)]
@@ -115,11 +115,11 @@ pub use process::{launch_context, no_core_dumps, start_detached, wake_watcher};
 /// they are for now.
 #[cfg(not(unix))]
 pub fn no_core_dumps() {}
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[path = "linux/pulse.rs"]
 mod pulse;
 pub mod sound;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[path = "linux/sound_events.rs"]
 mod sound_events;
 
