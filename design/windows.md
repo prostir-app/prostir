@@ -1,6 +1,6 @@
 # Windows
 
-Status: in 0.2.0. Steps W1-W3 are done (CI for crates without a platform, a core without Unix, the skeleton `platform/windows/`); the rest is ahead. Of W5 the system part is written, but its Windows tests have never run: CI only builds them, and it was not tried on a PC. `prostir serve` still says that it does not run on Windows yet and ends, before it takes the lock or a port (`platform/windows/sockets.rs`).
+Status: in 0.2.0. Steps W1-W3 are done (CI for crates without a platform, a core without Unix, the skeleton `platform/windows/`); the rest is ahead. Of W5 the system part is written and its tests run on both Windows runners of CI; it was not tried on a person's PC. `prostir serve` still says that it does not run on Windows yet and ends, before it takes the lock or a port (`platform/windows/sockets.rs`).
 
 ## Decided
 
@@ -15,7 +15,7 @@ Status: in 0.2.0. Steps W1-W3 are done (CI for crates without a platform, a core
 - Before the beta a check on integrated graphics (Intel Quick Sync, AMD VCN, Qualcomm Adreno on ARM64) and laptops with two graphics cards is mandatory: monitors are drawn and encoded on one card (`SET_RENDER_ADAPTER` to the card with the better encoder), H.264 where there is no H.265. Where: the runner `windows-latest` (monitor creation only), `windows-11-arm`, real hardware with testers.
 - A Windows probe, as for macOS (`macos.md`): a program started by double click checks the hardware (graphics cards and MF encoders, integrated and two cards, DDA, monitor creation, WASAPI sound, network, input, ARM64) and sends a report with consent through a temporary report channel (secrets only in CI build steps). Design note first.
 - Sound: WASAPI loopback of an explicit device. The headset microphone only through VB-CABLE or another existing virtual cable (not in the package, only a link). There is no kernel sound driver of its own.
-- Settings: the one settings directory is the roaming application data folder, `%APPDATA%\prostir\` (`store::config_dir`, a known-folder call): the key, `settings.txt`, `screens.txt`, `headsets.txt`, the sockets' watcher and the counter. Caches go to `%LOCALAPPDATA%\Prostir` once there are any. Files are written whole by `prostir-files`, without syncing the directory (Windows cannot open a directory as a file); CI runs the store's tests on Windows.
+- Settings: the one settings directory is the roaming application data folder, `%APPDATA%\prostir\` (`store::config_dir`, a known-folder call): the key, `settings.txt`, `screens.txt`, `headsets.txt`, the sockets' watcher and the counter. Caches go to `%LOCALAPPDATA%\Prostir` once there are any. Files are written whole by `prostir-files`, without syncing the directory (Windows cannot open a directory as a file); CI runs the store's tests and those of `platform/windows` on Windows.
 - Monitor scale: the undocumented `DisplayConfigSetDeviceInfo(-4)`; if it breaks, 100% stays with an explanation. Steps 100/125/150/175/200%.
 - Minimum Windows: 11 22H2+ (x64, ARM64); Windows 10 "may work, not checked", without single-app sound. ARM64 is built and tested in CI, "experimental", until confirmed on Snapdragon; one codebase for `aarch64-pc-windows-msvc`; the driver does not work under x64 emulation.
 
@@ -42,13 +42,13 @@ Status: in 0.2.0. Steps W1-W3 are done (CI for crates without a platform, a core
 - Antivirus: the project's own release files (they are public anyway) are checked on VirusTotal automatically in `release.yml`; people's files are sent nowhere.
 
 ### Steps
-W1 CI for crates without a platform (done) → W2 a core without Unix (done) → W3 platform skeleton (done) → W4 runner check (interactive session, video adapter, whether a UMDF driver loads) → W5 system parts (written, not yet run on Windows), local API channel → W6 driver (driver note first) → W7 capture and encoders (MF directly) → W8 desktop CCD → W9 sound, tray, toasts, windows, `SendInput` → W10 installer → W11 the SignPath application, then the first signed Windows build for people. Each step in its own PR.
+W1 CI for crates without a platform (done) → W2 a core without Unix (done) → W3 platform skeleton (done) → W4 runner check (interactive session, video adapter, whether a UMDF driver loads) → W5 system parts (done, but for `installer_choices`), local API channel → W6 driver (driver note first) → W7 capture and encoders (MF directly) → W8 desktop CCD → W9 sound, tray, toasts, windows, `SendInput` → W10 installer → W11 the SignPath application, then the first signed Windows build for people. Each step in its own PR.
 Before the socket watcher on Windows a note on handing over sockets (`WSADuplicateSocket`) is needed.
 
 ## Open
 - Where the installer writes the choice about counting users, and how Prostir reads it (`installer_choices`). Open, needs decision: #469.
-- An installer that replaces files in use (the Restart Manager): whether it asks a console program with a hidden window to quit, and by which message, is not documented. To be checked on a PC: #468.
-- Autostart turned off in the Task Manager or in Settings: Windows keeps that apart from the `Run` key, in a place it does not document, so Prostir shows autostart as on. Open, needs decision: #468.
+- An installer that replaces files in use (the Restart Manager): whether it asks a console program with a hidden window to quit, and by which message, is not documented. To be checked on a PC: #159.
+- Autostart turned off in the Task Manager or in Settings: Windows keeps that apart from the `Run` key, in a place it does not document, so Prostir shows autostart as on. Open, needs decision: #159.
 - CI runner: an interactive session, a video adapter, whether IddCx loads on a VM without a real graphics card (W4). Open, decided by measurement: #158.
 - SignPath's terms ask for a project already released in the form that is signed. Whether Prostir's Linux releases are enough, or SignPath needs a published Windows build first: asked of SignPath before the application (#179).
 - The ADB driver for Quest on Windows 11; the default network profile in newer Windows builds. Open, decided by measurement: #357.
