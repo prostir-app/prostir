@@ -221,7 +221,8 @@ pub fn quit_by() -> Option<std::time::Instant> {
 
 // The sockets a headset reaches the PC through, opened here or passed from outside
 // (systemd, the sockets' watcher), the same with the fake desktop as with a real one.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+#[path = "linux/sockets.rs"]
 pub mod sockets;
 
 // The sockets' watcher, which holds them while the full program does not run (the
