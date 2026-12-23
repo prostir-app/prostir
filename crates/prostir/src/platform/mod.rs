@@ -201,7 +201,7 @@ pub fn end_now(code: i32) -> ! {
 
 // The local API on the session bus, the same on every Linux desktop and the fake one.
 #[cfg(target_os = "linux")]
-#[path = "linux/local_api.rs"]
+#[path = "linux/local_api/mod.rs"]
 pub mod local_api;
 
 #[cfg(not(any(target_os = "linux", windows, feature = "fake-desktop")))]
