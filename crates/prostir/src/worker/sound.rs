@@ -381,7 +381,7 @@ impl Thread {
                 "sound-start",
                 "starting the PC's sound to the headset",
                 START_WITHIN,
-                move || AudioOut::start(move |pcm| router.send_audio(pcm)),
+                move || AudioOut::start_lending(move |pcm| router.send_audio(pcm)),
             )
             .map_err(anyhow::Error::from)
             .and_then(|r| r);

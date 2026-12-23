@@ -2,9 +2,7 @@
 //! counted for every frame and slice. The headset has the same kind of test
 //! (`crates/prostir-client/tests/frame_allocations.rs`); here the rule is the PC's
 //! (AGENTS.md, code rule 5: no new `Vec`, `String` or `Box` for each frame, packet or
-//! sound slice), and the numbers below are what the code takes today: each limit
-//! that is not zero says which copy it is and which issue removes it. When a change lowers a
-//! number, lower its limit in the same change, so nothing can take the room it frees.
+//! sound slice), and every limit below is zero.
 //!
 //! Where it starts: an encoded frame enters at [`Router::stream_event`] with its
 //! stream's sender, as the appsink's callback in `encoder.rs` gives it
@@ -373,8 +371,8 @@ fn within(what: &str, taken: Tally, limit: &Limit) {
     );
 }
 
-// The limits, from what the code allocates today. Each part is one thing the code does,
-// counted over COUNTED (600) frames or slices of the run, for a session it goes to.
+// The limits. Each part is one thing the code does, counted over COUNTED (600) frames
+// or slices of the run, for a session it goes to.
 
 /// The fields before a frame's data: `HostMsg::encode` (prostir-proto) writes them
 /// into an array, and `Encoded` keeps them in one, so they take no memory (#656).
@@ -385,6 +383,7 @@ const FRAME_HEADERS: u64 = 0;
 const SENT_MAP_NODES: u64 = 0;
 /// Bytes of the two above, for a session.
 const SMALL_BYTES: u64 = 0;
+
 /// What `sessions` sessions may take for a run of frames. The frame's bytes are the same
 /// memory for all of them, so a session more adds none.
 fn video_limit(sessions: u64) -> Limit {
@@ -394,21 +393,13 @@ fn video_limit(sessions: u64) -> Limit {
     }
 }
 
-/// A copy of a slice of sound for every session but the last: `send_audio`'s
-/// `pcm.clone()`. #387 shares the slice. The slice itself comes from the capture
-/// (a `Vec` for each, also #387), before the router and so not counted here.
-const SLICE_COPIES: u64 = COUNTED as u64;
-
-/// What `sessions` sessions may take for a run of slices of sound. The outbox keeps
-/// the slices in a queue that is full-grown after the warm-up, and a slice's header
-/// is an array, so the first session costs no allocation at all.
-fn sound_limit(sessions: u64) -> Limit {
-    let copied = sessions - 1;
-    Limit {
-        allocations: copied * SLICE_COPIES,
-        bytes: copied * SLICE_COPIES * SLICE as u64,
-    }
-}
+/// What a run of slices of sound may take, however many sessions get it: the slices lie
+/// in memory used again (`SoundTx`'s pool), the outbox keeps them in a queue that is
+/// full-grown after the warm-up, and a slice's header is an array.
+const SOUND_LIMIT: Limit = Limit {
+    allocations: 0,
+    bytes: 0,
+};
 
 /// Every session's socket got `count` messages and at least `bytes` bytes for each.
 fn assert_delivered(what: &str, sent: &[(u64, u64)], count: usize, bytes: usize) {
@@ -511,8 +502,12 @@ fn loud(_: &Rig, _: usize) -> Vec<u8> {
     vec![0x11; SLICE]
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "each round of `counted` gives its input away"
+)]
 fn play(router: &Router, _: ScreenId, pcm: Vec<u8>) {
-    router.send_audio(pcm);
+    router.send_audio(&pcm);
 }
 
 /// Slices of sound pushed to `sessions` sessions.
@@ -525,11 +520,13 @@ fn sound(sessions: u64) {
         sent,
     } = counted(&mut rig, COUNTED, loud, |pcm| place(pcm), play);
     println!("sound to {sessions} session(s): {copied} bytes copied before encryption");
+    // Out of the capture's memory, once, however many sessions there are.
+    assert_eq!(copied, (COUNTED * SLICE) as u64);
     assert_delivered("sound", &sent, COUNTED, COUNTED * SLICE);
     within(
         &format!("sound to {sessions} session(s)"),
         taken,
-        &sound_limit(sessions),
+        &SOUND_LIMIT,
     );
 }
 
@@ -610,34 +607,25 @@ fn video_through_the_encrypting_socket() {
 
 /// The first slice of sound after a gap of silence (200 ms of it and more is held
 /// back) comes with two slices of silence before it, which fill the headset's player.
-/// Each is a new `Vec` of zeros for every session, and the slice itself is copied for
-/// every session but the last. This runs once for each gap, not for each slice, so it
-/// is pinned as it is, with #387, which removes both.
+/// Every session gets the same ones, in memory used again: once one gap has been, the
+/// next takes none.
 #[test]
 fn sound_after_a_gap() {
     let mut rig = Rig::new(2);
+    let gap = |rig: &mut Rig| {
+        // Silence, enough of it that the router holds the slices back.
+        let _ = counted(rig, 40, |_, _| vec![0; SLICE], |pcm| place(pcm), play);
+        counted(rig, 1, loud, |pcm| place(pcm), play)
+    };
     let _ = counted(&mut rig, WARM_UP, loud, |pcm| place(pcm), play);
-    // Silence, enough of it that the router holds the slices back.
-    let _ = counted(&mut rig, 40, |_, _| vec![0; SLICE], |pcm| place(pcm), play);
-    let Counted { taken, sent, .. } = counted(&mut rig, 1, loud, |pcm| place(pcm), play);
+    let _ = gap(&mut rig);
+    let Counted {
+        taken,
+        copied,
+        sent,
+    } = gap(&mut rig);
     // The two slices of silence and the sound, to each session.
     assert_delivered("sound after a gap", &sent, 3, 3 * SLICE);
-    println!(
-        "sound after a gap, 2 sessions: {} allocations and {} bytes",
-        taken.allocations, taken.bytes
-    );
-    // Two slices of zeros for each session (two sessions), and one copy of the slice.
-    let (primed, sessions) = (2, 2);
-    assert!(
-        taken.allocations <= primed * sessions + 1,
-        "{} allocations for the first slice after a gap, the limit is {}",
-        taken.allocations,
-        primed * sessions + 1,
-    );
-    assert!(
-        taken.bytes <= (primed * sessions + 1) * SLICE as u64,
-        "{} bytes for the first slice after a gap, the limit is {}",
-        taken.bytes,
-        (primed * sessions + 1) * SLICE as u64,
-    );
+    assert_eq!(copied, 2 * SLICE as u64, "the slice and one of silence");
+    within("sound after a gap to 2 sessions", taken, &SOUND_LIMIT);
 }

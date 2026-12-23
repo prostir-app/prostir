@@ -568,3 +568,15 @@ fn a_shared_frame_is_the_same_message() {
     assert!(two.into_body().is_empty(), "not the message's to give");
     assert!(bytes.refill().is_some(), "nobody else holds them");
 }
+
+/// The same for a slice of sound.
+#[test]
+fn a_shared_slice_of_sound_is_the_same_message() {
+    let pcm = vec![7u8; 1920];
+    let bytes = FrameBytes::from(pcm.clone());
+    let (seq, at) = (3, 1440);
+    let shared = HostMsg::encode_audio(seq, at, FrameBytes::clone(&bytes)).unwrap();
+    assert_eq!(shared, HostMsg::Audio { seq, at, pcm }.encode().unwrap());
+    let [_, body] = shared.range(MAX_HEAD, 100);
+    assert!(bytes.as_ptr_range().contains(&body.as_ptr()));
+}

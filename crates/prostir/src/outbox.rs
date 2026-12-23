@@ -339,16 +339,16 @@ impl Outbox {
     #[cfg(test)]
     pub fn audio(&self, msg: HostMsg) {
         let mut s = self.lock();
-        self.audio_locked(&mut s, msg);
+        self.audio_locked(&mut s, msg.encode());
         unlock(s);
     }
 
     /// A slice of sound queued, with the queues held (see [`Outbox::deliver_audio`]).
-    fn audio_locked(&self, s: &mut State, msg: HostMsg) {
+    fn audio_locked(&self, s: &mut State, msg: io::Result<Encoded>) {
         if s.closed || s.leaving {
             return;
         }
-        let Some(msg) = encode(msg) else {
+        let Some(msg) = sendable(msg) else {
             self.close_locked(s);
             return;
         };

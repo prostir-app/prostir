@@ -12,11 +12,12 @@
 //! off or too small for a stream has nothing of its frames to change).
 
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use log::{debug, info};
-use prostir_proto::packet::FrameBytes;
+use prostir_proto::packet::{Encoded, FrameBytes};
 use prostir_proto::state::{DisplayId, Gen};
 use prostir_proto::stats::Histogram;
 use prostir_proto::{Codec, HostMsg};
@@ -179,10 +180,10 @@ pub enum Delivered {
 }
 
 /// A slice of sound whose first sample is `at` in the session of `d`, numbered.
-fn numbered(d: &mut Deliveries, at: u64, pcm: Vec<u8>) -> HostMsg {
+fn numbered(d: &mut Deliveries, at: u64, pcm: &FrameBytes) -> io::Result<Encoded> {
     let seq = d.audio_seq;
     d.audio_seq = seq.wrapping_add(1);
-    HostMsg::Audio { seq, at, pcm }
+    HostMsg::encode_audio(seq, at, FrameBytes::clone(pcm))
 }
 
 impl Outbox {
@@ -337,21 +338,28 @@ impl Outbox {
     }
 
     /// A slice of the PC's sound whose first sample is `at` on the PC's sound clock
-    /// (`samples` long), after `primed` slices of silence that stand for those held
-    /// back right before it, as far back as this headset got sound: they fill its
-    /// player. Each is numbered before it goes into the queue, so one the queue drops
+    /// (`samples` long), after as many slices of silence as `primed` says (and which
+    /// silence), that stand for those held back right before it, as far back as this
+    /// headset got sound: they fill its player. Each is numbered before it goes into the queue, so one the queue drops
     /// leaves a gap in the numbers, and its `at` counts from when the headset came.
-    pub fn deliver_audio(&self, at: u64, samples: u64, primed: u32, pcm: Vec<u8>) {
+    pub fn deliver_audio(
+        &self,
+        at: u64,
+        samples: u64,
+        primed: Option<(u32, &FrameBytes)>,
+        pcm: &FrameBytes,
+    ) {
         let mut s = self.lock();
         if s.deliveries.cut {
             return;
         }
         let since = at.saturating_sub(s.deliveries.audio_from);
-        for i in (1..=u64::from(primed)).rev() {
-            if let Some(back) = since.checked_sub(i * samples) {
-                let silence = vec![0; pcm.len()];
-                let msg = numbered(&mut s.deliveries, back, silence);
-                self.audio_locked(&mut s, msg);
+        if let Some((slices, silence)) = primed {
+            for i in (1..=u64::from(slices)).rev() {
+                if let Some(back) = since.checked_sub(i * samples) {
+                    let msg = numbered(&mut s.deliveries, back, silence);
+                    self.audio_locked(&mut s, msg);
+                }
             }
         }
         let msg = numbered(&mut s.deliveries, since, pcm);

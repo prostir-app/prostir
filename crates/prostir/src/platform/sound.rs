@@ -171,6 +171,14 @@ pub trait SoundToHeadset: Sized {
     /// `on_sound` gets each slice of PC sound (raw PCM) as it is captured.
     fn start(on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Result<Self>;
 
+    /// The same, `on_sound` only lent each slice while it runs: a capture that has the
+    /// slice in memory already says so without taking new memory for it. This is what
+    /// the app calls; here it goes through [`SoundToHeadset::start`], for a capture that
+    /// makes a `Vec` for each slice anyway.
+    fn start_lending(on_sound: impl Fn(&[u8]) + Send + Sync + 'static) -> Result<Self> {
+        Self::start(move |pcm| on_sound(&pcm))
+    }
+
     /// Whether the sound still reaches the headset. Looked at now and then: when the
     /// sound system goes away nothing else tells (see `worker/sound.rs`).
     fn alive(&self) -> bool;

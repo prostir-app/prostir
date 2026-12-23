@@ -769,6 +769,16 @@ fn frame_head(
     head
 }
 
+/// The fields of [`HostMsg::Audio`] before its sound, as [`frame_head`] writes a frame's.
+fn audio_head(seq: u32, at: u64) -> [u8; AUDIO_HEAD] {
+    let mut head = [0u8; AUDIO_HEAD];
+    let fields = seq.to_le_bytes().into_iter().chain(at.to_le_bytes());
+    for (h, b) in head.iter_mut().zip(fields) {
+        *h = b;
+    }
+    head
+}
+
 /// The first payload bytes of a message from the PC kept apart from its data, so
 /// the data of a frame or a slice of sound is the body as it came (see
 /// [`packet::Assembler`]).
@@ -923,14 +933,7 @@ impl HostMsg {
                 let head = frame_head(id, generation, seq, keyframe, pts_us);
                 Encoded::new(tag::FRAME, &head, data)
             }
-            HostMsg::Audio { seq, at, pcm } => {
-                let mut head = [0u8; AUDIO_HEAD];
-                let fields = seq.to_le_bytes().into_iter().chain(at.to_le_bytes());
-                for (h, b) in head.iter_mut().zip(fields) {
-                    *h = b;
-                }
-                Encoded::new(tag::AUDIO, &head, pcm)
-            }
+            HostMsg::Audio { seq, at, pcm } => Encoded::new(tag::AUDIO, &audio_head(seq, at), pcm),
             other => {
                 let mut fields = Vec::new();
                 other.put_fields(&mut fields).map_err(unsendable)?;
@@ -951,6 +954,12 @@ impl HostMsg {
     ) -> io::Result<Encoded> {
         let head = frame_head(id, generation, seq, keyframe, pts_us);
         Encoded::sharing(tag::FRAME, &head, data)
+    }
+
+    /// The bytes of [`HostMsg::Audio`] with these fields, holding `pcm` as
+    /// [`HostMsg::encode_frame`] holds a frame's data.
+    pub fn encode_audio(seq: u32, at: u64, pcm: FrameBytes) -> io::Result<Encoded> {
+        Encoded::sharing(tag::AUDIO, &audio_head(seq, at), pcm)
     }
 
     /// The message put together in `m`; `None` for a tag this build does not know

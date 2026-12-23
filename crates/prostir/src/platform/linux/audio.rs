@@ -188,7 +188,7 @@ impl AudioOut {
         name: &'static str,
         description: &str,
         make_default: bool,
-        on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static,
+        on_sound: impl Fn(&[u8]) + Send + Sync + 'static,
     ) -> Result<Self> {
         let sink = VirtualNode::create(name, description, "Audio/Sink")?;
         let previous_default = make_default
@@ -251,7 +251,7 @@ impl AudioOut {
                     if let Some(buffer) = sample.buffer()
                         && let Ok(map) = buffer.map_readable()
                     {
-                        on_sound(map.as_slice().to_vec());
+                        on_sound(&map);
                     }
                     Ok(gst::FlowSuccess::Ok)
                 })
@@ -275,8 +275,13 @@ impl AudioOut {
 }
 
 impl SoundToHeadset for AudioOut {
-    /// `on_sound` gets each slice of PC sound (raw PCM) as it is captured.
     fn start(on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Result<Self> {
+        Self::start_lending(move |pcm| on_sound(pcm.to_vec()))
+    }
+
+    /// `on_sound` gets each slice of PC sound (raw PCM) as it is captured, where
+    /// GStreamer has it.
+    fn start_lending(on_sound: impl Fn(&[u8]) + Send + Sync + 'static) -> Result<Self> {
         Self::start_as(
             SINK,
             crate::i18n::t("pc-audio-prostir-headset"),
