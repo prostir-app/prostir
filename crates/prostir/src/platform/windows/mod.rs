@@ -24,9 +24,7 @@ use crate::i18n;
 use crate::platform::sockets::Sockets;
 use crate::platform::{Desktop, GpuDevices, Unusable};
 
-pub use system::{
-    Lock, held_by, on_quit_request, runs_already, serving, single_instance, wake_watcher, watcher,
-};
+pub use system::{on_quit_request, wake_watcher};
 
 /// Windows, as the core sees it.
 pub struct Os;
@@ -137,6 +135,28 @@ impl crate::platform::Os for Os {
         timeout: Duration,
     ) -> io::Result<bool> {
         sockets::hang_up_or_wake(socket, woken, timeout)
+    }
+
+    type Lock = system::Lock;
+
+    fn single_instance(role: &str) -> Result<Self::Lock> {
+        system::single_instance(role)
+    }
+
+    fn runs_already(e: &anyhow::Error) -> bool {
+        system::runs_already(e)
+    }
+
+    fn held_by(e: &anyhow::Error) -> Option<u32> {
+        system::held_by(e)
+    }
+
+    fn serving() -> Option<u32> {
+        system::serving()
+    }
+
+    fn watcher() -> Option<u32> {
+        system::watcher()
     }
 }
 

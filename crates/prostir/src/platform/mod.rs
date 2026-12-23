@@ -221,6 +221,16 @@ pub mod sockets {
     }
 }
 
+// The lock of the one Prostir of a user.
+pub type Lock = <Here as Os>::Lock;
+doors! {
+    fn single_instance(role: &str) -> Result<Lock> = single_instance;
+    fn runs_already(e: &anyhow::Error) -> bool = runs_already;
+    fn held_by(e: &anyhow::Error) -> Option<u32> = held_by;
+    fn serving() -> Option<u32> = serving;
+    fn watcher() -> Option<u32> = watcher;
+}
+
 // The connection to the headset, the same with the fake desktop as with a real one.
 mod net;
 pub use net::*;
@@ -254,10 +264,6 @@ mod linux_sockets;
 // rules of when it starts it are `crate::wake`'s).
 #[cfg(unix)]
 pub mod watcher;
-
-// The lock file of the one Prostir of a user.
-#[cfg(unix)]
-pub use lock::{Lock, held_by, is_held as runs_already};
 
 // The local API on the session bus, the same on every Linux desktop and the fake one.
 #[cfg(target_os = "linux")]

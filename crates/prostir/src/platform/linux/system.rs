@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 
 use crate::platform::audio;
 use crate::platform::linux::{hyprland, sway};
+use crate::platform::lock;
 
 /// Whether the laptop lid is open (true on machines without a lid).
 pub fn lid_open() -> bool {
@@ -93,8 +94,8 @@ pub fn config_home() -> Option<PathBuf> {
 /// Hyprland, its start-up clean-up would remove the first one's), and the port is one
 /// per PC anyway. The lock file is held for the life of the process and says who
 /// holds it (`role`: `watcher` or `serve`) and its process id.
-pub fn single_instance(role: &str) -> Result<crate::platform::Lock> {
-    crate::platform::lock::take(&runtime_dir().join("prostir.lock"), role)
+pub fn single_instance(role: &str) -> Result<lock::Lock> {
+    lock::take(&runtime_dir().join("prostir.lock"), role)
         .context("Prostir is already running for this user")
 }
 
@@ -154,12 +155,12 @@ pub fn notice_mark() -> PathBuf {
 /// --stay`, or one systemd started): its process id. Under its sockets' watcher, the
 /// watcher holds it (see [`watcher`]).
 pub fn serving() -> Option<u32> {
-    crate::platform::lock::holder(&runtime_dir().join("prostir.lock"), "serve")
+    lock::holder(&runtime_dir().join("prostir.lock"), "serve")
 }
 
 /// The sockets' watcher of this user, if one runs: its process id.
 pub fn watcher() -> Option<u32> {
-    crate::platform::lock::holder(&runtime_dir().join("prostir.lock"), "watcher")
+    lock::holder(&runtime_dir().join("prostir.lock"), "watcher")
 }
 
 /// Removes what a run that crashed left behind: Hyprland's and Sway's monitors

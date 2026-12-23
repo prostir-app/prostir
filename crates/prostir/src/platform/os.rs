@@ -150,4 +150,26 @@ pub trait Os {
         woken: &Self::Woken,
         timeout: Duration,
     ) -> io::Result<bool>;
+
+    // The lock of the one Prostir of a user.
+
+    /// The lock taken: held until it is dropped.
+    type Lock;
+
+    /// Takes the lock for the life of the process, as `role` (`watcher` or `serve`): one
+    /// Prostir per user, since a second one would fight over the monitors and the port.
+    fn single_instance(role: &str) -> Result<Self::Lock>;
+
+    /// Whether `e` (of [`Os::single_instance`]) says Prostir runs already.
+    fn runs_already(e: &anyhow::Error) -> bool;
+
+    /// The process id of whoever holds the lock, where `e` says Prostir runs already.
+    fn held_by(e: &anyhow::Error) -> Option<u32>;
+
+    /// The full program of this user while it holds the lock itself: its process id.
+    /// Under its sockets' watcher, the watcher holds it (see [`Os::watcher`]).
+    fn serving() -> Option<u32>;
+
+    /// The sockets' watcher of this user, if one runs: its process id.
+    fn watcher() -> Option<u32>;
 }

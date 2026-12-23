@@ -58,7 +58,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use super::sockets::Sockets;
-use super::{linux_sockets, process};
+use super::{linux_sockets, lock, process};
 
 pub use desktop::connect;
 
@@ -203,6 +203,44 @@ impl crate::platform::Os for Os {
     ) -> io::Result<bool> {
         linux_sockets::hang_up_or_wake(socket, woken, timeout)
     }
+
+    type Lock = lock::Lock;
+
+    /// One fake PC per settings directory; refuses to start unless asked for and given
+    /// one, so neither a test nor a fake build started by mistake touches the real settings.
+    fn single_instance(role: &str) -> Result<Self::Lock> {
+        anyhow::ensure!(
+            asked_for(),
+            "this build has a fake desktop for tests; it runs only with PROSTIR_FAKE_DESKTOP=1"
+        );
+        let dir = config_home().context(
+            "the fake desktop needs XDG_CONFIG_HOME set to a directory of its own (a test's)",
+        )?;
+        std::fs::create_dir_all(&dir)?;
+        let file = lock::take(&dir.join("prostir-fake.lock"), role)
+            .with_context(|| format!("a fake Prostir already runs with {}", dir.display()))?;
+        log::warn!("fake desktop (a test build): settings in {}", dir.display());
+        Ok(file)
+    }
+
+    fn runs_already(e: &anyhow::Error) -> bool {
+        lock::is_held(e)
+    }
+
+    fn held_by(e: &anyhow::Error) -> Option<u32> {
+        lock::held_by(e)
+    }
+
+    /// The fake full program with these settings, while it holds the lock itself: its
+    /// process id.
+    fn serving() -> Option<u32> {
+        lock::holder(&config_home()?.join("prostir-fake.lock"), "serve")
+    }
+
+    /// The fake sockets' watcher with these settings, if one runs: its process id.
+    fn watcher() -> Option<u32> {
+        lock::holder(&config_home()?.join("prostir-fake.lock"), "watcher")
+    }
 }
 
 /// The fake desktop was asked for: `PROSTIR_FAKE_DESKTOP=1`, as the tests set it.
@@ -219,34 +257,6 @@ fn config_home() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-}
-
-/// One fake PC per settings directory; refuses to start unless asked for and given
-/// one, so neither a test nor a fake build started by mistake touches the real settings.
-pub fn single_instance(role: &str) -> Result<crate::platform::Lock> {
-    anyhow::ensure!(
-        asked_for(),
-        "this build has a fake desktop for tests; it runs only with PROSTIR_FAKE_DESKTOP=1"
-    );
-    let dir = config_home().context(
-        "the fake desktop needs XDG_CONFIG_HOME set to a directory of its own (a test's)",
-    )?;
-    std::fs::create_dir_all(&dir)?;
-    let file = super::lock::take(&dir.join("prostir-fake.lock"), role)
-        .with_context(|| format!("a fake Prostir already runs with {}", dir.display()))?;
-    log::warn!("fake desktop (a test build): settings in {}", dir.display());
-    Ok(file)
-}
-
-/// The fake full program with these settings, while it holds the lock itself: its
-/// process id.
-pub fn serving() -> Option<u32> {
-    super::lock::holder(&config_home()?.join("prostir-fake.lock"), "serve")
-}
-
-/// The fake sockets' watcher with these settings, if one runs: its process id.
-pub fn watcher() -> Option<u32> {
-    super::lock::holder(&config_home()?.join("prostir-fake.lock"), "watcher")
 }
 
 /// Calls of the desktop that hang the next time they are made, and for how long (a

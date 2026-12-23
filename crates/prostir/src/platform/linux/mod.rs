@@ -27,10 +27,10 @@ use std::time::Duration;
 use anyhow::Result;
 
 use crate::platform::sockets::Sockets;
-use crate::platform::{linux_sockets, process};
+use crate::platform::{linux_sockets, lock, process};
 
 pub use desktop::connect;
-pub use system::{run, run_until, serving, single_instance, watcher};
+pub use system::{run, run_until};
 
 /// Linux, as the core sees it.
 pub struct Os;
@@ -141,6 +141,28 @@ impl crate::platform::Os for Os {
         timeout: Duration,
     ) -> io::Result<bool> {
         linux_sockets::hang_up_or_wake(socket, woken, timeout)
+    }
+
+    type Lock = lock::Lock;
+
+    fn single_instance(role: &str) -> Result<Self::Lock> {
+        system::single_instance(role)
+    }
+
+    fn runs_already(e: &anyhow::Error) -> bool {
+        lock::is_held(e)
+    }
+
+    fn held_by(e: &anyhow::Error) -> Option<u32> {
+        lock::held_by(e)
+    }
+
+    fn serving() -> Option<u32> {
+        system::serving()
+    }
+
+    fn watcher() -> Option<u32> {
+        system::watcher()
     }
 }
 
