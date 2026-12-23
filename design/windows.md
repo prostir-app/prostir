@@ -39,5 +39,5 @@ Before the socket watcher on Windows a note on handing over sockets (`WSADuplica
 ## Open
 - CI runner: an interactive session, a video adapter, whether IddCx loads on a VM without a real graphics card (W4). Open, decided by measurement: #158.
 - SignPath's terms ask for a project already released in the form that is signed. Whether Prostir's Linux releases are enough, or SignPath needs a published Windows build first: asked of SignPath before the application (#179).
-- The ADB driver for Quest on Windows 11; the default network profile in newer Windows builds. Open, decided by measurement: #357.
+- The ADB driver for Quest on Windows 11; the default network profile in newer Windows builds. Open, decided by measurement: #609, #610.
 - AMD integrated graphics for AMF on typical Ryzen PCs. Open, needs hardware: #356.
