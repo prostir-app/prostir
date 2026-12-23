@@ -301,9 +301,16 @@ pc-autostart-add-to-the-sway-config = For Prostir to wait for the headset after 
 pc-windows-no-sound-to-the-headset-yet = The PC's sound does not go to the headset on Windows yet
 pc-windows-no-microphone-yet = The headset's microphone does not reach Windows yet
 
-## src/platform/windows/system.rs
+## src/platform/windows/lock.rs
+
+pc-windows-the-lock-is-not-this-users = Another program holds the name of Prostir's lock, so Prostir cannot start. Close that program or restart the PC.
+
+## src/platform/windows/sockets.rs
 
 pc-windows-does-not-run-yet = Prostir does not run on Windows yet
+
+## src/platform/windows/system.rs
+
 pc-windows-no-screenshots-yet = Screenshots are not taken on Windows yet
 
 ## src/platform/windows/watcher.rs

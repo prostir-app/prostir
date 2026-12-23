@@ -26,7 +26,7 @@
 //! `platform/windows/` is selected below next to `linux`; it implements [`Os`]
 //! (`os.rs` says what each function and type must do: the system, processes, sockets,
 //! lock, signals, sound and tray) and provides what is outside the trait, with the same
-//! names and signatures as on Linux (a skeleton for now, whose parts do nothing yet):
+//! names and signatures as on Linux (most of that does nothing yet):
 //!
 //! - `connect`: the desktop, as a [`Desktop`] with its [`Output`]s, [`Windows`] and
 //!   [`Pointer`]: making and removing virtual monitors, showing the PC's own displays,
@@ -125,13 +125,25 @@ use linux::Os as Here;
 ))]
 pub use linux::*;
 
-// Windows: a skeleton with every name the core uses, none of which does anything yet.
+// Windows: the system part, and every other name the core uses, which does nothing yet.
 #[cfg(all(windows, feature = "desktop", not(feature = "fake-desktop")))]
 mod windows;
 #[cfg(all(windows, feature = "desktop", not(feature = "fake-desktop")))]
 use windows::Os as Here;
 #[cfg(all(windows, feature = "desktop", not(feature = "fake-desktop")))]
 pub use windows::*;
+
+// The parts of Windows that are only rules (names, which adapters count, what asks to
+// quit): declared here, so that their tests run on every system.
+#[cfg(any(all(windows, not(feature = "fake-desktop")), test))]
+#[path = "windows/adapters.rs"]
+mod windows_adapters;
+#[cfg(any(all(windows, not(feature = "fake-desktop")), test))]
+#[path = "windows/asks.rs"]
+mod windows_asks;
+#[cfg(any(all(windows, not(feature = "fake-desktop")), test))]
+#[path = "windows/names.rs"]
+mod windows_names;
 
 // A desktop inside the process, for the end-to-end tests only (see `fake/mod.rs`). It
 // replaces the whole platform, so a test build never touches the real desktop.

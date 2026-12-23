@@ -84,9 +84,29 @@ zbus.workspace = true
 # A reply for a D-Bus method that waits for the control loop (the local API).
 async-channel = "2"
 
-# Where Windows keeps a user's settings (the known folder of roaming application data).
+# The system's functions of `platform/windows`: the user's folders, the lock and whose
+# it is, autostart in the registry, what asks to quit (the console, a hidden window), the
+# network adapters and the PC's name.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_UI_Shell", "Win32_System_Com"] }
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # The Linux desktops (feature `desktop`): Wayland, PipeWire, GPU buffers, the tray on
 # the session bus. On Windows the feature turns none of them on.
@@ -106,6 +126,10 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"], optional = tru
 wayland-protocols-misc = { version = "0.3", features = ["client"], optional = true }
 # libei's protocol, for virtual input through the RemoteDesktop portal (KDE Plasma).
 reis = { version = "0.7", optional = true }
+
+# Whether the program is aware of each monitor's DPI (a test of its manifest).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101", features = ["Win32_UI_HiDpi"] }
 
 [dev-dependencies]
 # The fake headset, with the lanes of its connection shuffled when a test asks.

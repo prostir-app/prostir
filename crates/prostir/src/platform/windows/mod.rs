@@ -1,13 +1,19 @@
-//! Windows: the skeleton of the platform. Every name the core uses is here, with the
-//! signature Linux's has (see `platform/mod.rs`), so `prostir` builds for Windows;
-//! none of it does anything yet. The desktop says it is not supported, the sound,
-//! the tray and the dialogs are absent, the local API has no transport, and the
-//! sockets' watcher does not run. What each will be is in the plan for Windows (the
-//! virtual monitors' driver, CCD, DDA, WASAPI, `SendInput`, the named pipe, the
-//! sockets' watcher on `WSAEventSelect`); each step fills one part in.
+//! Windows. The system part is there: places of files (`system.rs`), the lock of the one
+//! Prostir (`lock.rs`), autostart, a start apart from the console, what asks to quit
+//! (`quit.rs`), the PC's name, addresses and Wi-Fi (`network.rs`). The rest has every
+//! name the core uses, with the signature Linux's has (see `platform/mod.rs`), and does
+//! nothing yet: the desktop says it is not supported, the sound, the tray and the
+//! dialogs are absent, the local API has no transport, and the sockets' watcher does not
+//! run. So `prostir serve` says that it does not run on Windows yet and ends before it
+//! takes anything (`sockets::take`). What each part will be is in `design/windows.md`.
 
 mod audio;
+pub mod autostart;
 pub mod local_api;
+mod lock;
+mod memory;
+pub(super) mod network;
+mod quit;
 mod sockets;
 mod system;
 pub mod watcher;
@@ -62,7 +68,7 @@ impl crate::platform::Os for Os {
     }
 
     fn local_addresses() -> Vec<Ipv4Addr> {
-        system::local_addresses()
+        network::local_addresses()
     }
 
     fn import_session_environment() {
@@ -136,38 +142,39 @@ impl crate::platform::Os for Os {
         sockets::hang_up_or_wake(socket, woken, timeout)
     }
 
-    type Lock = system::Lock;
+    type Lock = lock::Lock;
 
     fn single_instance(role: &str) -> Result<Self::Lock> {
-        system::single_instance(role)
+        lock::Place::of_this_user()?.take(role)
     }
 
     fn runs_already(e: &anyhow::Error) -> bool {
-        system::runs_already(e)
+        lock::is_held(e)
     }
 
     fn held_by(e: &anyhow::Error) -> Option<u32> {
-        system::held_by(e)
+        lock::held_by(e)
     }
 
     fn serving() -> Option<u32> {
-        system::serving()
+        lock::Place::of_this_user().ok()?.holder("serve")
     }
 
     fn watcher() -> Option<u32> {
-        system::watcher()
+        lock::Place::of_this_user().ok()?.holder("watcher")
     }
 
+    /// Nothing asks for the settings window this way until the sockets' watcher is
+    /// there, so `_on_window` is not called yet.
     fn on_quit_request(
         on_quit: impl FnOnce(&'static str) + Send + 'static,
-        on_window: impl Fn() + Send + 'static,
+        _on_window: impl Fn() + Send + 'static,
     ) {
-        system::on_quit_request(on_quit, on_window);
+        quit::on_quit_request(on_quit);
     }
 
-    /// Nothing ends the program by a time on Windows: nothing to end before.
     fn quit_by() -> Option<Instant> {
-        None
+        quit::quit_by()
     }
 
     fn wake_watcher() -> bool {
@@ -249,41 +256,6 @@ pub mod notifications {
     }
 }
 
-/// Starting with the session (the `Run` key): not there yet.
-pub mod autostart {
-    pub fn available() -> bool {
-        false
-    }
-
-    pub fn enabled() -> bool {
-        false
-    }
-
-    pub fn set(_on: bool) {}
-
-    pub fn first_start() {}
-
-    pub fn quit_until_login() {}
-
-    /// No autostart entry of 0.1 on Windows.
-    pub fn migrate() -> bool {
-        false
-    }
-
-    pub fn start_service() -> bool {
-        false
-    }
-
-    pub fn start_in_user_manager(_args: &[&str]) -> bool {
-        false
-    }
-
-    /// Nothing of the system holds the sockets on Windows: the watcher does.
-    pub fn socket_waits() -> bool {
-        false
-    }
-}
-
 /// The tray icon: not there yet.
 mod tray {
     use crate::events::EventSink;
@@ -351,4 +323,16 @@ pub mod dialogs {
     impl Drop for Notice {
         fn drop(&mut self) {}
     }
+}
+
+/// A command that runs the ignored test `name` (its path below this module) alone, in a
+/// process of its own: the other process of a test that needs two.
+#[cfg(test)]
+fn test_child(name: &str) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .arg(format!("platform::windows::{name}"))
+        .args(["--exact", "--ignored", "--nocapture"])
+        .stdin(std::process::Stdio::null());
+    command
 }
