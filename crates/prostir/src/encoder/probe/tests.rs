@@ -363,6 +363,20 @@ fn a_finder_that_ends_keeps_its_catalog() {
     assert_eq!(waited(shared), 1);
 }
 
+/// No thread can be made to find the encoders on: nothing is searched for on the
+/// caller's thread, and whoever waits for the catalog goes on, with none.
+#[test]
+fn a_finder_with_no_thread_leaves_an_empty_catalog() {
+    let shared = own_shared();
+    finding_on(
+        shared,
+        |_| panic!("searched on the caller's thread"),
+        |_| Err(std::io::Error::other("out of threads")),
+    );
+    assert_eq!(waited(shared), 0);
+    assert!(found(shared).encoders.is_empty());
+}
+
 /// A probe whose thread panics is answered by its own thread as failed (not counted as
 /// one that ran out of time or gave no answer), and one that ends with its own result.
 #[test]

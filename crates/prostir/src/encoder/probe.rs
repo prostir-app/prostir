@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, bail};
 use gstreamer as gst;
 use gstreamer::prelude::*;
-use log::{info, warn};
+use log::{error, info, warn};
 use prostir_proto::Codec;
 
 use super::choice::{Backend, CodecCaps, EncoderCaps, Kind, Ranked, Wanted, rank};
@@ -930,22 +930,37 @@ fn shared() -> &'static Shared {
 /// not wait for it; the threads end once done, and an idle PC sleeps as before.
 pub fn start_probing() {
     static STARTED: Once = Once::new();
-    STARTED.call_once(|| finding(shared(), |_| find()));
+    STARTED.call_once(|| finding(shared(), find));
 }
 
 /// Runs `find` on a thread of its own, which publishes the catalog to `shared`.
 fn finding(shared: &'static Shared, find: fn(&'static Shared)) {
+    finding_on(shared, find, |work| {
+        std::thread::Builder::new()
+            .name("encoders".into())
+            .spawn(work)
+            .map(drop)
+    });
+}
+
+/// As [`finding`], on the thread `spawn` makes. Where it makes none, `find` does not run
+/// here instead: the caller is inside the `Once` of [`start_probing`], and is the main
+/// thread when the program starts, which the drivers must not hold up. The catalog is
+/// then empty, as after a search that stopped abnormally.
+fn finding_on(
+    shared: &'static Shared,
+    find: fn(&'static Shared),
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+) {
     let alive = Alive::new();
-    let spawned = std::thread::Builder::new()
-        .name("encoders".into())
-        .spawn(move || {
-            let _alive = alive;
-            let _end = FindEnd(shared);
-            find(shared);
-        });
-    if let Err(e) = spawned {
-        warn!("no thread to probe the encoders on: {e}; probing here");
+    let spawned = spawn(Box::new(move || {
+        let _alive = alive;
+        let _end = FindEnd(shared);
         find(shared);
+    }));
+    if let Err(e) = spawned {
+        error!("no thread to find the video encoders on: {e}; none is used this run");
+        publish_to(shared, Catalog::default());
     }
 }
 
@@ -971,10 +986,6 @@ impl Drop for FindEnd {
     }
 }
 
-fn publish(catalog: Catalog) {
-    publish_to(shared(), catalog);
-}
-
 fn publish_to(shared: &Shared, catalog: Catalog) {
     *shared
         .catalog
@@ -983,7 +994,7 @@ fn publish_to(shared: &Shared, catalog: Catalog) {
     shared.found.notify_all();
 }
 
-fn find() {
+fn find(shared: &'static Shared) {
     let key = fingerprint();
     let path = crate::platform::cache_home().map(|d| d.join("prostir").join("encoders.txt"));
     let cached = path
@@ -1007,13 +1018,13 @@ fn find() {
         );
         catalog.log_missing();
         catalog.save();
-        publish(catalog);
+        publish_to(shared, catalog);
         return;
     };
     catalog.path = path;
     info!("video encoders as found before: {}", catalog.summary());
     let again = catalog.to_probe();
-    publish(catalog);
+    publish_to(shared, catalog);
     if again.is_empty() {
         return;
     }
@@ -1023,7 +1034,7 @@ fn find() {
         .collect();
     info!("probing again in the background: {}", names.join(", "));
     let results = probe(&again);
-    let mut catalog = self::catalog();
+    let mut catalog = found(shared);
     for (asked, probed) in results {
         catalog.add(asked, probed);
     }
