@@ -7,8 +7,9 @@
 //!
 //! Read from the kernel (`/proc/net/route`, `/sys/class/net`, and nl80211 over generic
 //! netlink, as `iw` asks it), with no program started. The fake desktop of the tests
-//! reads `PROSTIR_FAKE_WIFI` (`wlan0,on`) instead of the PC's. Windows does not look
-//! yet.
+//! reads `PROSTIR_FAKE_WIFI` (`wlan0,on`) instead of the PC's. On Windows the system
+//! says which adapter it is and its channel, not the power saving
+//! (`windows/network.rs`).
 
 /// The PC's Wi-Fi link to its network.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,10 +37,11 @@ pub fn look() -> Option<WifiLink> {
     })
 }
 
-/// Not looked at yet on Windows (`WlanQueryInterface`).
+/// The Wi-Fi the PC reaches its network over; `None` when it is on a cable (or has no
+/// network).
 #[cfg(not(any(target_os = "linux", feature = "fake-desktop")))]
 pub fn look() -> Option<WifiLink> {
-    None
+    super::windows::network::wifi()
 }
 
 /// The Wi-Fi the PC reaches its network over; `None` when it is on a cable (or has no

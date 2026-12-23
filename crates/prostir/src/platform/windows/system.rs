@@ -2,12 +2,14 @@
 //! quit and the network have modules of their own. Not there yet: screenshots, what
 //! the encoders' probe depends on, and a headset on USB.
 
-use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 
 use anyhow::{Result, bail};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::SystemInformation::{
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+};
 use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_RoamingAppData, SHGetKnownFolderPath,
@@ -85,14 +87,26 @@ pub fn encoder_drivers() -> Vec<String> {
     Vec::new()
 }
 
-/// The PC's name, as Windows gives it to programs.
+/// The PC's name as the person gave it (`COMPUTERNAME` has it cut to 15 letters, all
+/// capital); `windows` should it have none.
 pub fn hostname() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_default()
-}
-
-/// The PC's addresses on its networks (`GetAdaptersAddresses` later): none yet.
-pub fn local_addresses() -> Vec<Ipv4Addr> {
-    Vec::new()
+    // The longest name of a host in DNS (63) and its 0, with room to spare.
+    let mut name = [0u16; 256];
+    let mut len = name.len() as u32;
+    // SAFETY: a buffer of `len` units, which the call fills; it says in `len` how many
+    // without the 0, or fails.
+    let got = unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            name.as_mut_ptr(),
+            &raw mut len,
+        )
+    };
+    let name = name.get(..len as usize).unwrap_or_default();
+    if got == 0 || name.is_empty() {
+        return "windows".into();
+    }
+    String::from_utf16_lossy(name)
 }
 
 /// Where the time of the last notice of a new headset is kept.
@@ -134,6 +148,14 @@ mod tests {
         assert!(settings.is_dir(), "{}", settings.display());
         assert!(caches.is_dir(), "{}", caches.display());
         assert_ne!(settings, caches);
+    }
+
+    #[test]
+    fn the_pc_has_its_whole_name() {
+        let name = hostname();
+        let short = std::env::var("COMPUTERNAME").unwrap();
+        let start: String = name.chars().take(15).collect();
+        assert_eq!(start.to_uppercase(), short.to_uppercase());
     }
 
     /// The manifest is in the program (see `build.rs`): Windows scales nothing for it.

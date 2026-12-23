@@ -1,6 +1,6 @@
 # Windows
 
-Status: in 0.2.0. Steps W1-W3 are done (CI for crates without a platform, a core without Unix, the skeleton `platform/windows/`); the rest is ahead.
+Status: in 0.2.0. Steps W1-W3 are done (CI for crates without a platform, a core without Unix, the skeleton `platform/windows/`), and of W5 the system part; the rest is ahead. `prostir serve` still says that it does not run on Windows yet and ends, before it takes the lock or a port (`platform/windows/sockets.rs`).
 
 ## Decided
 
@@ -19,6 +19,15 @@ Status: in 0.2.0. Steps W1-W3 are done (CI for crates without a platform, a core
 - Monitor scale: the undocumented `DisplayConfigSetDeviceInfo(-4)`; if it breaks, 100% stays with an explanation. Steps 100/125/150/175/200%.
 - Minimum Windows: 11 22H2+ (x64, ARM64); Windows 10 "may work, not checked", without single-app sound. ARM64 is built and tested in CI, "experimental", until confirmed on Snapdragon; one codebase for `aarch64-pc-windows-msvc`; the driver does not work under x64 emulation.
 
+### The system part
+- Caches: `%LOCALAPPDATA%\Prostir` (a known-folder call, as for the settings). Windows does not tell `Prostir` from `prostir`, the name the core uses.
+- One Prostir per user: a mutex `Global\prostir-<SID>`, owned while Prostir runs; one abandoned by a process that ended counts as free. Global and not of the session, because a user signed in twice (Remote Desktop) is one user, and the port and the monitors are the PC's. With fast user switching each user has another SID and so a lock of their own; the port still lets only one of them serve. Rights only for the user, who is also the owner. Anyone can take the name first, which only keeps Prostir from starting, as taking its port does: a mutex of another owner is refused with a message and is not taken for a running Prostir. A random name or a locked file would avoid that too, but the port would not. Who holds it (`serve 1234`) is in `%LOCALAPPDATA%\Prostir\prostir.lock`, for messages only.
+- Autostart: the value `Prostir` of `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, `"<path>\prostir.exe" serve`, at most 260 characters (Windows' limit). The installer's entry has to be this same value.
+- What asks to quit: the console's events (Ctrl+C, Ctrl+Break, closing) reach only a Prostir started in a terminal. The end of the session and an installer that replaces files (`WM_ENDSESSION`), and another program (`WM_CLOSE`), reach a hidden top-level window however it was started; a message-only window hears no broadcasts, and the console says nothing of the session to a program that has `user32.dll` loaded. For a closing console and an ending session Windows waits 5 s, so quitting there has 4 s, not the usual 12 s: monitors the program did not remove in time go with its process (the driver does it).
+- Per-monitor DPI (`PerMonitorV2`) is in the manifest of `prostir.exe`, which is the settings window too.
+- The PC's addresses for the headset: Ethernet and Wi-Fi adapters that are up, without those of virtual machines and VPNs. Two that look virtual stay: the PC's own hotspot, and Hyper-V's adapter where it has a gateway (an external switch moves the PC's address there).
+- Wi-Fi diagnostics ask `WlanQueryInterface` for the channel only: the connection's attributes would make Windows 11 24H2 ask the person about their location. So neither the width nor the power saving is known, and the frequency only where the channel's number is of one band (1 and 149 are also in 6 GHz). `wlanapi.dll` is loaded when needed: a server without the Wi-Fi service has none.
+
 ### What Windows can and cannot do
 - The same as Linux: virtual monitors, physical screens and first run, encoding on the graphics card without a copy, sound, cursor as a layer, input from the headset (`SendInput`), windows and panels, the sound source by window, tray, `prostir ctl`, MCP, autostart, consumes nothing when idle, USB through `adb reverse` (if `adb` is there), an installer with the driver and a firewall rule, full removal, `winget`.
 - Honestly worse (and the person is told): microphone only with a virtual cable; sound may also stay in the speakers; no reading of PC notifications (needs MSIX package identity); windows run as administrator (UIPI) and the secure desktop (UAC, sign-in screen) do not accept input; `adb` is not in the package.
@@ -33,10 +42,12 @@ Status: in 0.2.0. Steps W1-W3 are done (CI for crates without a platform, a core
 - Antivirus: the project's own release files (they are public anyway) are checked on VirusTotal automatically in `release.yml`; people's files are sent nowhere.
 
 ### Steps
-W1 CI for crates without a platform (done) → W2 a core without Unix (done; `start_detached` and `on_quit_request` are still empty) → W3 platform skeleton (done) → W4 runner check (interactive session, video adapter, whether a UMDF driver loads) → W5 system parts, local API channel → W6 driver (driver note first) → W7 capture and encoders (MF directly) → W8 desktop CCD → W9 sound, tray, toasts, windows, `SendInput` → W10 installer → W11 the SignPath application, then the first signed Windows build for people. Each step in its own PR.
+W1 CI for crates without a platform (done) → W2 a core without Unix (done) → W3 platform skeleton (done) → W4 runner check (interactive session, video adapter, whether a UMDF driver loads) → W5 system parts (done), local API channel → W6 driver (driver note first) → W7 capture and encoders (MF directly) → W8 desktop CCD → W9 sound, tray, toasts, windows, `SendInput` → W10 installer → W11 the SignPath application, then the first signed Windows build for people. Each step in its own PR.
 Before the socket watcher on Windows a note on handing over sockets (`WSADuplicateSocket`) is needed.
 
 ## Open
+- Where the installer writes the choice about counting users, and how Prostir reads it (`installer_choices`). Open, needs decision: #469.
+- Autostart turned off in the Task Manager or in Settings: Windows keeps that apart from the `Run` key, in a place it does not document, so Prostir shows autostart as on. Open, needs decision: #468.
 - CI runner: an interactive session, a video adapter, whether IddCx loads on a VM without a real graphics card (W4). Open, decided by measurement: #158.
 - SignPath's terms ask for a project already released in the form that is signed. Whether Prostir's Linux releases are enough, or SignPath needs a published Windows build first: asked of SignPath before the application (#179).
 - The ADB driver for Quest on Windows 11; the default network profile in newer Windows builds. Open, decided by measurement: #357.

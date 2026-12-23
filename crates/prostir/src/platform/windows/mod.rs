@@ -1,6 +1,6 @@
 //! Windows. The system part is there: places of files (`system.rs`), the lock of the one
 //! Prostir (`lock.rs`), autostart, a start apart from the console, what asks to quit
-//! (`quit.rs`). The rest has every
+//! (`quit.rs`), the PC's name, addresses and Wi-Fi (`network.rs`). The rest has every
 //! name the core uses, with the signature Linux's has (see `platform/mod.rs`), and does
 //! nothing yet: the desktop says it is not supported, the sound, the tray and the
 //! dialogs are absent, the local API has no transport, and the sockets' watcher does not
@@ -12,6 +12,7 @@ pub mod autostart;
 pub mod local_api;
 mod lock;
 mod memory;
+pub(super) mod network;
 mod quit;
 mod sockets;
 mod system;
@@ -67,7 +68,7 @@ impl crate::platform::Os for Os {
     }
 
     fn local_addresses() -> Vec<Ipv4Addr> {
-        system::local_addresses()
+        network::local_addresses()
     }
 
     fn import_session_environment() {
