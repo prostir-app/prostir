@@ -3,10 +3,14 @@
 //! (`linux::Os`, `windows::Os`, and `fake::Os` for the end-to-end tests); a build has
 //! one of them, picked with `cfg` in `platform/mod.rs`, so calls are plain static ones.
 //!
-//! The trait decides the signatures. The core never reaches an
-//! implementation past it: `platform/mod.rs` gives the core functions that call the
-//! trait's, and the functions the implementations are made of are private to
-//! `platform/`. So a signature changed for one operating system does not build there
+//! The trait decides the signatures. The core has no function that goes past it:
+//! `platform/mod.rs` gives the core functions that call the trait's, and those the
+//! implementations are made of are private to `platform/`. The compiler does not guard
+//! one thing: the associated types are the concrete ones, so a public method added to one
+//! system's type outside its trait could be called, and the other systems would fail only
+//! at that call. Add such a method to the type's trait.
+//!
+//! A signature changed for one operating system does not build there
 //! until it is changed here, and then no other builds until it follows.
 
 use std::io;

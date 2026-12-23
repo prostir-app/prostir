@@ -318,7 +318,8 @@ every signature: the system (places of files, names and addresses, processes, `a
 reverse`), the sockets, the lock, signals, sound and the tray. The core calls it through
 the functions of `platform/mod.rs`, never an implementation directly. Autostart, dialogs,
 notifications, the local API's transport and the sockets' watcher are not in the trait
-yet: each OS's module exports them with the same names. What is POSIX and not Linux
+yet: each OS's module exports them with the same names (Linux's local API and watcher
+are declared in `platform/mod.rs`). What is POSIX and not Linux
 (signals, locks, processes) lives in `platform/posix`. `platform/fake/` is the smallest
 complete platform, built with the `fake-desktop` feature for the end-to-end tests.
 

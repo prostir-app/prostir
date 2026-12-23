@@ -18,13 +18,15 @@
 //! signature. The core calls it through the functions here (see `doors!`), which are
 //! made for the implementation built (`Here`): `platform::hostname()`. The groups not
 //! in the trait yet (`connect`, `autostart`, `notifications`, `dialogs`, `local_api`
-//! and `watcher`) are public items of the operating system's module, re-exported here.
+//! and `watcher`) are public items of the operating system's module, re-exported here;
+//! Linux's `local_api` and `watcher` are declared here instead.
 //!
 //! # A new operating system (Windows)
 //!
-//! `platform/windows/` is selected below next to `linux`; it implements [`Os`] and
-//! provides the other items `linux/mod.rs` exports, with the same names and signatures
-//! (a skeleton for now, whose parts do nothing yet):
+//! `platform/windows/` is selected below next to `linux`; it implements [`Os`]
+//! (`os.rs` says what each function and type must do: the system, processes, sockets,
+//! lock, signals, sound and tray) and provides what is outside the trait, with the same
+//! names and signatures as on Linux (a skeleton for now, whose parts do nothing yet):
 //!
 //! - `connect`: the desktop, as a [`Desktop`] with its [`Output`]s, [`Windows`] and
 //!   [`Pointer`]: making and removing virtual monitors, showing the PC's own displays,
@@ -32,18 +34,7 @@
 //!   ([`FrameSource`]: GStreamer source elements, or an `appsrc` named `src` that
 //!   [`Output::attach`] feeds). How the contract says what Windows does differently is
 //!   in `contract.rs`.
-//! - `audio`: `AudioOut` (PC sound to the headset, as a default output device while it
-//!   exists: its `route` and the `device` it is captured from), `MicIn` (the headset
-//!   microphone as the default input: `push`, `set_recording`), `SinkVolume` (the
-//!   level of the headset's device: `open`, `set`, `level`, `outdated`; none of them
-//!   waits for the sound system), `watch` (a `Watcher` that sends the sound system's
-//!   changes as events, without polling), `prepare` (finds out at start, off the
-//!   control loop, whether the volume can be shared), `restore_after_crash`. The
-//!   types they share are in `sound.rs`.
-//! - `sound_source::Watcher` (`start`, `output`): the output whose window plays sound.
 //! - `notifications::watch`: the PC's desktop notifications, as text.
-//! - `tray`: `spawn`, `Handle`, `set_status`, `set_battery`, `set_settings`,
-//!   `set_pairing`; the tray menu also turns autostart on and off.
 //! - `autostart`: `available`, `enabled`, `set` (starting with the session), `first_start`
 //!   (on by default), `refresh`,
 //!   `quit_until_login`, `start_service`, `socket_waits` (what holds the sockets
@@ -54,32 +45,15 @@
 //!   `notify_and_wait` and `notify_within` (desktop notifications), `notice` (a notification with
 //!   buttons, as a `Notice`: `wait` for news, then `check` what was said; the
 //!   watcher sleeps on its descriptor where it has one).
-//! - System: `config_home`, `single_instance` (a `Lock`, with `runs_already` and
-//!   `held_by` for who holds it) and `watcher`, `clean_up_after_crash`,
-//!   `give_memory_back`, `hostname`, `local_addresses`, `screenshot_path`,
-//!   `import_session_environment`, `end_now`. The private runtime dir, and running a
-//!   program with a time limit, stay inside the platform.
-//! - Processes: `on_quit_request` (the system asks the program to quit: signals on
-//!   Linux), `launch_context` (who started this process, for a bare `prostir` at
-//!   login), `wake_watcher` (the sleeping watcher opens the window), `start_detached`
-//!   (a program apart from this terminal).
-//! - `sockets` (`Sockets`, `take`, `open`, `hung_up`, and `waker` with
-//!   `connection_or_wake` for the listening thread and `hang_up_or_wake` for a
-//!   connection waiting for a code typed in the settings window): the sockets passed
-//!   from outside or opened here. Windows passes inherited sockets in
-//!   `PROSTIR_SOCKETS` instead of `LISTEN_FDS`.
 //! - `watcher` (`watch`, `sort`): the sockets' watcher, which sleeps on the sockets
 //!   and starts the full program with them (without `fork` on Windows); when it
 //!   starts it and what it answers meanwhile are `crate::wake`'s rules.
-//! - `keep_adb_reverse`: a headset on USB reaches the PC through 127.0.0.1. A service
-//!   of the operating system started once, not part of the desktop (see `contract.rs`);
-//!   `drop_adb_reverse` removes what it set up, as the program quits.
 //!
 //! The network belongs to the operating system, not to the desktop: `net.rs` holds
 //! it for every desktop, the fake one too, with a part for each operating system. So
 //! does the PC's Wi-Fi (`wifi.rs`). What every Unix platform shares is under
-//! `cfg(unix)`: signals, the lock file and processes in `posix/`, and the sockets'
-//! watcher in a module of its own here.
+//! `cfg(unix)`: signals, the lock file and processes in `posix/`. The sockets' watcher
+//! is there too, in a module of its own here, but works only with Linux's sockets.
 //!
 //! The sockets in systemd's way, the D-Bus local API and the `pactl` sound modules are
 //! files in `linux/`, but are declared here by path: the fake desktop uses them too, and
