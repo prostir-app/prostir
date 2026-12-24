@@ -11,14 +11,22 @@ impl Worker {
     /// ([`Output::desk_scale`]: KWin's events, nothing asked), looked at on every tick.
     /// Taken only when seen on two ticks in a row, and only away from the scale the
     /// output was made with after it was seen at that one: a scale Prostir could not
-    /// set is never taken for the person's choice.
+    /// set is never taken for the person's choice. Nor is any while Prostir still has a
+    /// scale to give the monitor: the desktop may give it late, or be left at another by
+    /// a layout that failed.
     pub(super) fn check_scales(&mut self) {
+        let due: Vec<ScreenId> = self.scales_due().iter().map(|r| r.id).collect();
         let mut taken = std::mem::take(&mut self.scales_taken);
         taken.clear();
         for (id, slot) in &mut self.slots {
             let Made::Monitor { spec, .. } = &slot.made else {
                 continue;
             };
+            if due.contains(id) {
+                slot.seen_own = false;
+                slot.scale_seen = None;
+                continue;
+            }
             let seen = slot
                 .output
                 .as_ref()
@@ -85,19 +93,28 @@ impl Worker {
         self.done(Done::Rescaled { id, percent });
     }
 
-    /// The monitors whose scale is to change in place with the next layout: made at
-    /// another scale than wanted now, the same size and number, on a desktop that
-    /// changes scales in place, and not at a scale the desktop refused. While there are
-    /// scales to try alone (see [`Worker::place_apart`]), the first of those only.
+    /// The monitors whose scale is to change in place with the next layout: all those
+    /// due, but while there are scales to try alone (see [`Worker::place_apart`]), the
+    /// first of those only.
     pub(super) fn rescales(&self) -> Vec<Rescale> {
+        let mut rescales = self.scales_due();
+        if let Some(at) = rescales.iter().position(|r| self.is_tried_alone(r)) {
+            rescales = vec![rescales.swap_remove(at)];
+        }
+        rescales
+    }
+
+    /// The monitors whose scale is still to change in place: made at another scale than
+    /// wanted now, the same size and number, on a desktop that changes scales in place,
+    /// and not at a scale the desktop refused.
+    fn scales_due(&self) -> Vec<Rescale> {
         let Some(wanted) = &self.wanted else {
             return Vec::new();
         };
         if !self.desktop.caps().scales_in_place {
             return Vec::new();
         }
-        let mut rescales: Vec<Rescale> = self
-            .slots
+        self.slots
             .iter()
             .filter_map(|(id, slot)| {
                 let Made::Monitor { spec, .. } = &slot.made else {
@@ -123,11 +140,7 @@ impl Worker {
                     size: logical_at((spec.width, spec.height), to_percent),
                 })
             })
-            .collect();
-        if let Some(at) = rescales.iter().position(|r| self.is_tried_alone(r)) {
-            rescales = vec![rescales.swap_remove(at)];
-        }
-        rescales
+            .collect()
     }
 
     fn is_tried_alone(&self, r: &Rescale) -> bool {
@@ -462,10 +475,12 @@ impl Worker {
     ) -> Result<BTreeMap<OutputKey, state::DeskRect>> {
         warn!("{e:#}: laying the outputs out without the new scales");
         let listed: Vec<Option<u16>> = self.listed_scales(rescales);
-        // Some may have come although the desktop said it failed.
+        // Some may have come although the desktop said it failed, or another scale.
         for (r, now) in rescales.iter().zip(&listed) {
             if *now == Some(r.to) {
                 self.rescaled_in_place(r);
+            } else {
+                self.stands_at(r.id, possible(*now).unwrap_or(r.from));
             }
         }
         let placed = self.place_now(false)?;
@@ -511,8 +526,7 @@ impl Worker {
     /// not say, at the one it had as far as is known. The control loop hears of it, and
     /// the scale is not asked for again while it is the one wanted.
     fn refused_in_place(&mut self, r: &Rescale, now: Option<u16>, why: Option<String>) {
-        // One no monitor of Prostir's can have (`MonitorSpec::validate`) is not taken.
-        let now = now.filter(|p| (50..=400).contains(p));
+        let now = possible(now);
         let percent = now.unwrap_or(r.from);
         warn!(
             "the desktop did not take {} % for {} in place: it has {percent} %{}{}",
@@ -563,6 +577,12 @@ pub(super) struct Rescale {
     pub to: u16,
     /// Its size on the desktop at the new scale, in logical pixels.
     pub size: desk::Size,
+}
+
+/// A scale the desktop has a monitor at, in percent, unless no monitor of Prostir's can
+/// have it (`MonitorSpec::validate`).
+fn possible(now: Option<u16>) -> Option<u16> {
+    now.filter(|p| (50..=400).contains(p))
 }
 
 /// The logical size of a monitor of `pixels` at `percent`.

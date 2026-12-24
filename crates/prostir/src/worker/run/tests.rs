@@ -29,6 +29,7 @@ struct Stub {
     refusals: Arc<Mutex<Refusals>>,
     /// The next question for the outputs goes unanswered (see [`Refusals::mute`]).
     outputs_mute: AtomicBool,
+    own_scales: OwnScales,
     /// With the worker's steps here: the step under way at each question for the outputs.
     looks_at: LooksAt,
     looked_in: Arc<Mutex<Vec<String>>>,
@@ -42,6 +43,8 @@ struct Stub {
 
 type DeskScale = Arc<Mutex<Option<u16>>>;
 
+/// Outputs the desktop has at a scale of their own, instead of the one for all.
+type OwnScales = Arc<Mutex<BTreeMap<OutputKey, u16>>>;
 type LooksAt = Arc<Mutex<Option<Arc<Steps>>>>;
 type OnScales = Box<dyn FnMut(&[(OutputKey, u16)]) + Send>;
 
@@ -73,6 +76,7 @@ fn list_at(outputs: &Mutex<Outputs>, key: &OutputKey, pixels: (i32, i32), percen
 
 struct StubOutput {
     key: OutputKey,
+    own_scales: OwnScales,
     calls: Calls,
     outputs: Arc<Mutex<Outputs>>,
     scale: DeskScale,
@@ -95,6 +99,9 @@ impl Output for StubOutput {
         &self.key
     }
     fn desk_scale(&self) -> Option<u16> {
+        if let Some(own) = self.own_scales.lock().unwrap().get(&self.key) {
+            return Some(*own);
+        }
         *self.scale.lock().unwrap()
     }
     fn scale_taken(&self, percent: u16) {
@@ -188,6 +195,7 @@ impl Desktop for Stub {
         *self.scale.lock().unwrap() = Some(spec.scale);
         Ok(Box::new(StubOutput {
             key,
+            own_scales: Arc::clone(&self.own_scales),
             calls: self.calls.clone(),
             outputs: self.outputs.clone(),
             scale: self.scale.clone(),
@@ -360,6 +368,7 @@ fn the_newest_wanted_state_wins_and_the_desktop_is_placed_once() {
         refuse_scales: Arc::default(),
         refusals: Arc::default(),
         outputs_mute: AtomicBool::default(),
+        own_scales: OwnScales::default(),
         looks_at: LooksAt::default(),
         looked_in: Arc::default(),
         paused: Arc::default(),
@@ -481,6 +490,7 @@ fn a_monitor_that_cannot_be_made_again_ends_its_stream() {
         refuse_scales: Arc::default(),
         refusals: Arc::default(),
         outputs_mute: AtomicBool::default(),
+        own_scales: OwnScales::default(),
         looks_at: LooksAt::default(),
         looked_in: Arc::default(),
         paused: Arc::default(),
@@ -567,6 +577,11 @@ struct Harness {
     refuse_scales: Arc<AtomicBool>,
     refusals: Arc<Mutex<Refusals>>,
     looks_at: LooksAt,
+    own_scales: OwnScales,
+    /// What it has listed, as [`Stub::outputs`].
+    listed: Arc<Mutex<Outputs>>,
+    /// Scales it said were given on the desktop, in order.
+    rescaled: Mutex<Vec<(ScreenId, u16)>>,
     looked_in: Arc<Mutex<Vec<String>>>,
     steps: Arc<Steps>,
     paused: Arc<AtomicBool>,
@@ -600,6 +615,8 @@ impl Harness {
         let refuse_scales = Arc::new(AtomicBool::new(false));
         let refusals: Arc<Mutex<Refusals>> = Arc::default();
         let looks_at = LooksAt::default();
+        let own_scales = OwnScales::default();
+        let listed: Arc<Mutex<Outputs>> = Arc::default();
         let looked_in: Arc<Mutex<Vec<String>>> = Arc::default();
         let steps = Arc::new(Steps::default());
         let paused = Arc::new(AtomicBool::new(false));
@@ -620,12 +637,13 @@ impl Harness {
             },
             calls: calls.clone(),
             gate: Arc::new((Mutex::new(false), Condvar::new())),
-            outputs: Arc::default(),
+            outputs: Arc::clone(&listed),
             scale: scale.clone(),
             refuse: Arc::default(),
             refuse_scales: refuse_scales.clone(),
             refusals: Arc::clone(&refusals),
             outputs_mute: AtomicBool::default(),
+            own_scales: Arc::clone(&own_scales),
             looks_at: Arc::clone(&looks_at),
             looked_in: Arc::clone(&looked_in),
             paused: paused.clone(),
@@ -650,6 +668,9 @@ impl Harness {
             refuse_scales,
             refusals,
             looks_at,
+            own_scales,
+            listed,
+            rescaled: Mutex::default(),
             looked_in,
             steps,
             paused,
@@ -706,6 +727,9 @@ impl Harness {
                 ) => {
                     let heard = (id, asked, known.then_some(percent), why);
                     self.refused.lock().unwrap().push(heard);
+                }
+                Event::Desk(_, Done::Rescaled { id, percent }) => {
+                    self.rescaled.lock().unwrap().push((id, percent));
                 }
                 Event::Desk(_, Done::Settled(n)) if n >= upto => return jobs,
                 _ => {}
@@ -1132,6 +1156,7 @@ fn a_stream_broken_while_paused_starts_over_when_back_within_the_look() {
         refuse_scales: Arc::default(),
         refusals: Arc::default(),
         outputs_mute: AtomicBool::default(),
+        own_scales: OwnScales::default(),
         looks_at: LooksAt::default(),
         looked_in: Arc::default(),
         paused: paused.clone(),
@@ -1494,6 +1519,106 @@ fn a_newer_state_goes_before_the_next_scale() {
     );
     let calls = harness.end();
     assert_eq!(with_scales(&calls), 2, "all, then the first: {calls:?}");
+}
+
+/// Three monitors asked for 125 %, the first two refused; the third, in the layout that
+/// failed too, stands at `left` once the first is tried, and the worker looks at the
+/// outputs before each try: at first it still sees the old scale.
+fn third_waits_at(left: u16) -> Harness {
+    let harness = Harness::of(true);
+    harness.settle(three_at(1.0));
+    let third = OutputKey::new("Prostir-3");
+    let (inbox, own) = (Arc::clone(&harness.inbox), Arc::clone(&harness.own_scales));
+    let listed = Arc::clone(&harness.listed);
+    {
+        own.lock()
+            .unwrap()
+            .extend((1..=3).map(|n| (OutputKey::new(format!("Prostir-{n}")), 100)));
+        let mut refusals = harness.refusals.lock().unwrap();
+        refusals.silent = (1..=2)
+            .map(|n| (OutputKey::new(format!("Prostir-{n}")), None))
+            .collect();
+        if left != 125 {
+            refusals.silent.push((third.clone(), None));
+        }
+        refusals.on_scales = Some(Box::new(move |scales| {
+            if let [(key, _)] = scales
+                && key.as_str() == "Prostir-1"
+            {
+                own.lock().unwrap().insert(third.clone(), left);
+                list_at(&listed, &third, (640, 360), left);
+            }
+            inbox.ask(Job::Tick);
+        }));
+    }
+    harness.settle(three_at(1.25));
+    harness
+}
+
+/// A scale the desktop gives late, while others are tried, is Prostir's own and not one
+/// the person gave there: nothing says so (which would end the monitor's Auto).
+#[test]
+fn a_scale_that_comes_late_is_not_the_persons() {
+    let harness = third_waits_at(125);
+    assert_eq!(*harness.rescaled.lock().unwrap(), []);
+    let refused = |id| (ScreenId::saved(id), 125, Some(100), None);
+    assert_eq!(*harness.refused.lock().unwrap(), [refused(1), refused(2)]);
+    harness.end();
+}
+
+/// Nor is a third scale the failed layout left: the one wanted is still tried, and its
+/// refusal told.
+#[test]
+fn a_scale_left_by_a_failed_layout_is_not_the_persons() {
+    let harness = third_waits_at(150);
+    assert_eq!(*harness.rescaled.lock().unwrap(), []);
+    let refused = harness.refused.lock().unwrap().last().cloned();
+    assert_eq!(refused, Some((ScreenId::saved(3), 125, Some(150), None)));
+    harness.end();
+}
+
+/// The same while a layout that failed whatever the scales waits for its next try.
+#[test]
+fn a_scale_seen_before_the_next_layout_is_not_the_persons() {
+    let harness = Harness::of(true);
+    harness.settle(wanted(&[(1, 1, 640)]));
+    harness.refusals.lock().unwrap().layouts = true;
+    harness.settle(with_scale(wanted(&[(1, 1, 640)]), 1, 1.25));
+    harness.tick();
+    *harness.scale.lock().unwrap() = Some(150);
+    harness.tick();
+    harness.tick();
+    harness.tick();
+    assert_eq!(*harness.rescaled.lock().unwrap(), []);
+    harness.end();
+}
+
+/// A monitor left at a third scale, and wanted at its old one again before its try, is
+/// given the old one: it does not have it.
+#[test]
+fn a_scale_left_by_a_failed_layout_is_put_back() {
+    let harness = Harness::of(true);
+    let two = || wanted(&[(1, 1, 640), (2, 2, 640)]);
+    harness.settle(two());
+    let inbox = Arc::clone(&harness.inbox);
+    let listed = Arc::clone(&harness.listed);
+    {
+        let mut refusals = harness.refusals.lock().unwrap();
+        refusals.silent = vec![(OutputKey::new("Prostir-1"), None)];
+        refusals.on_scales = Some(Box::new(move |scales| match scales {
+            [_, _] => list_at(&listed, &OutputKey::new("Prostir-2"), (640, 360), 150),
+            [(key, 125)] if key.as_str() == "Prostir-1" => {
+                inbox.want(with_scale(two(), 1, 1.25));
+            }
+            _ => {}
+        }));
+    }
+    harness.settle(with_scale(with_scale(two(), 1, 1.25), 2, 1.25));
+    let calls = harness.end();
+    assert!(
+        calls.iter().any(|c| c == "place with Prostir-2 100"),
+        "{calls:?}"
+    );
 }
 
 /// Quitting goes before the next try too.
