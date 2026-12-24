@@ -844,12 +844,11 @@ mod tests {
 
     #[test]
     fn the_frame_rate_of_a_refresh_rate() {
-        let rate = |n, d| gstreamer::Fraction::new(n, d);
-        assert_eq!(frame_rate(60_000), rate(60, 1));
-        assert_eq!(frame_rate(144_000), rate(144, 1));
-        assert_eq!(frame_rate(59_940), rate(2997, 50));
-        assert_eq!(frame_rate(0), rate(60, 1));
-        assert_eq!(input_for(42, 144_000).frame_rate, Some(rate(144, 1)));
+        assert_eq!(frame_rate(60_000), (60, 1));
+        assert_eq!(frame_rate(144_000), (144, 1));
+        assert_eq!(frame_rate(59_940), (2997, 50));
+        assert_eq!(frame_rate(0), (60, 1));
+        assert_eq!(input_for(42, 144_000).frame_rate, Some((144, 1)));
         let mut out = info(vec![mode(2560, 1440, wl_output::Mode::Current)]);
         assert_eq!(out.refresh, None, "not done");
         out.on_event(wl_output::Event::Done);

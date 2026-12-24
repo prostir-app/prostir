@@ -575,10 +575,10 @@ pub struct Input {
     pub source: SourceSpec,
     /// What it is, for logs: `node 42`, `Prostir-1`.
     pub label: String,
-    /// The frame rate the encoder is told when the source says none (KWin's PipeWire
-    /// stream says `0/1`: a frame whenever the screen changes). Frames still come only
-    /// when they come; see [`tell_frame_rate`].
-    pub frame_rate: Option<gst::Fraction>,
+    /// The frame rate, numerator and denominator, the encoder is told when the source
+    /// says none (KWin's PipeWire stream says `0/1`: a frame whenever the screen
+    /// changes). Frames still come only when they come; see [`tell_frame_rate`].
+    pub frame_rate: Option<(i32, i32)>,
     /// The source is live, though it may not say so when the encoder first asks
     /// (`pipewiresrc`); see [`tell_live`].
     pub live: bool,
@@ -903,8 +903,8 @@ impl Encoder {
             .and_then(|q| q.static_pad("sink"))
             .and_then(|p| p.peer())
         {
-            if let Some(rate) = input.frame_rate {
-                tell_frame_rate(&pad, rate);
+            if let Some((numer, denom)) = input.frame_rate {
+                tell_frame_rate(&pad, gst::Fraction::new(numer, denom));
             }
             if input.live {
                 tell_live(&pad);

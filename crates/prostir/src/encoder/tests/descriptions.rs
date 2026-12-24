@@ -141,7 +141,7 @@ fn a_started_encoder_runs_the_pipeline_described() {
     let input = Input {
         source: SourceSpec::Pushed { max_waiting: 1 },
         label: "node 42".into(),
-        frame_rate: Some(gst::Fraction::new(60, 1)),
+        frame_rate: Some((60, 1)),
         live: true,
     };
     let cfg = cfg(Backend::X264, Codec::H264, true);

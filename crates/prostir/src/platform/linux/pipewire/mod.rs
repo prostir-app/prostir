@@ -109,16 +109,16 @@ pub const KEEPALIVE_MS: u32 = 750;
 /// The refresh rate in mHz of an output whose rate KWin did not say.
 pub const DEFAULT_REFRESH: u32 = 60_000;
 
-/// A refresh rate in mHz as a frame rate for GStreamer: `60/1`, `144/1`, `59940/1000`
-/// reduced to `2997/50`.
-pub fn frame_rate(mhz: u32) -> gstreamer::Fraction {
+/// A refresh rate in mHz as a frame rate, numerator and denominator: `60/1`, `144/1`,
+/// `59940/1000` reduced to `2997/50`.
+pub fn frame_rate(mhz: u32) -> (i32, i32) {
     fn gcd(a: u32, b: u32) -> u32 {
         if b == 0 { a } else { gcd(b, a % b) }
     }
     let mhz = if mhz == 0 { DEFAULT_REFRESH } else { mhz };
     let d = gcd(mhz, 1000);
     // Past i32 (millions of frames a second) no real output's rate.
-    gstreamer::Fraction::new(
+    (
         i32::try_from(mhz / d).unwrap_or(i32::MAX),
         (1000 / d) as i32,
     )
