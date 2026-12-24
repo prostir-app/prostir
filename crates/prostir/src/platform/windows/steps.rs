@@ -28,6 +28,9 @@ pub const WINDOWS: [u16; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400
 /// How often an answer that is not the expected one yet is asked for again, with
 /// [`Calls::pause`] in between.
 const TRIES: usize = 20;
+/// How often a monitor that is not found is looked for: one just added is in the display
+/// configuration before it is listed as a monitor.
+const LOOKS: usize = 10;
 
 /// The scales of a monitor as the undocumented call says them, in steps from the
 /// recommended one. Any numbers at all, until [`Offer::new`] made sense of them.
@@ -39,14 +42,28 @@ pub struct Relative {
     pub max: i32,
 }
 
+/// A look at a monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen<S> {
+    /// The source of its picture, which has the scale.
+    pub source: S,
+    /// The scale it has, by the documented call.
+    pub dpi: Dpi,
+    /// Whether another display shows the same picture, and so has the same scale.
+    pub mirrored: bool,
+}
+
 /// What Windows is asked about one monitor.
 pub trait Calls {
-    /// The scale it has, by the documented call; none for a monitor that is gone.
-    fn real(&mut self) -> Option<Dpi>;
-    /// Its scales by the undocumented call, or the system's code for why not.
-    fn relative(&mut self) -> Result<Relative, u32>;
-    /// Gives it the scale `step` steps from the recommended one.
-    fn set(&mut self, step: i32) -> Result<(), u32>;
+    /// What Windows knows the source of a picture by. Good until the desktop changes:
+    /// it may then be another monitor's, so it is found anew with each look.
+    type Source: Copy;
+    fn look(&mut self) -> Result<Seen<Self::Source>, Why>;
+    /// The scales of `source` by the undocumented call, or the system's code for why
+    /// not.
+    fn relative(&mut self, source: Self::Source) -> Result<Relative, u32>;
+    /// Gives `source` the scale `step` steps from the recommended one.
+    fn set(&mut self, source: Self::Source, step: i32) -> Result<(), u32>;
     /// Waits a little for Windows.
     fn pause(&mut self);
 }
@@ -84,15 +101,17 @@ pub struct Refused {
 /// For the person, in their language.
 impl fmt::Display for Refused {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Some(now) = self.now else {
-            return out.write_str(t("pc-errors-no-such-display"));
-        };
-        let said = match self.why {
-            Why::TooLarge { max } => f(
+        let said = match (&self.why, self.now) {
+            (Why::Gone, _) => return out.write_str(t("pc-errors-no-such-display")),
+            (_, None) => f(
+                "pc-windows-scale-not-changed-now-unknown",
+                &[("scale", self.to.into())],
+            ),
+            (&Why::TooLarge { max }, Some(now)) => f(
                 "pc-windows-scale-too-large",
                 &[("max", max.into()), ("now", now.into())],
             ),
-            _ => f(
+            (_, Some(now)) => f(
                 "pc-windows-scale-not-changed",
                 &[("scale", self.to.into()), ("now", now.into())],
             ),
@@ -161,53 +180,77 @@ pub fn change(calls: &mut impl Calls, to: u16) -> Result<(), Refused> {
     let Err(why) = try_change(calls, to) else {
         return Ok(());
     };
-    let now = calls.real().map(Dpi::percent);
-    match (why, now) {
-        // It came after all, or the person gave it meanwhile.
-        (why, Some(now)) if now == to && why != Why::NoStep => Ok(()),
-        (_, None) => Err(Refused {
-            why: Why::Gone,
-            to,
-            now,
-        }),
-        (why, now) => Err(Refused { why, to, now }),
+    let (why, now) = match look(calls) {
+        Ok(seen) => (why, Some(seen.dpi.percent())),
+        Err(Why::Gone) => (Why::Gone, None),
+        Err(_) => (why, None),
+    };
+    // It came after all, or the person gave it meanwhile.
+    if now == Some(to) && why != Why::NoStep {
+        return Ok(());
     }
+    Err(Refused { why, to, now })
 }
 
 fn try_change(calls: &mut impl Calls, to: u16) -> Result<(), Why> {
     if !STEPS.contains(&to) {
         return Err(Why::NoStep);
     }
-    if calls.real().ok_or(Why::Gone)?.percent() == to {
+    if look(calls)?.dpi.percent() == to {
         return Ok(());
     }
-    let offer = offer(calls)?;
+    let (offer, source) = offer(calls)?;
     let step = offer.step(to).map_err(|max| Why::TooLarge { max })?;
-    set(calls, step)?;
-    if comes(calls, to) {
+    let given = set(calls, source, step);
+    if given.is_ok() && comes(calls, to) {
         return Ok(());
     }
-    // A monitor that is gone has nothing to put back.
-    if calls.real().is_some() {
-        // Where this fails too, the person is told the scale there is.
-        let _ = set(calls, offer.step_now());
-        comes(calls, WINDOWS[offer.now]);
+    put_back(calls, &offer, to, given.is_ok());
+    given.and(Err(Why::NoEffect))
+}
+
+/// Gives the monitor its old step again, unless it has the scale `to` after all. Where
+/// Windows took the new step (`taken`), also when nothing changed: it could come later.
+/// Where this fails too, the person is told the scale there is.
+fn put_back(calls: &mut impl Calls, offer: &Offer, to: u16, taken: bool) {
+    let old = WINDOWS[offer.now];
+    // Looked for again: what was its source may be another monitor's by now.
+    let Ok(seen) = look(calls) else { return };
+    let now = seen.dpi.percent();
+    if seen.mirrored || now == to || (now == old && !taken) {
+        return;
     }
-    Err(Why::NoEffect)
+    if set(calls, seen.source, offer.step_now()).is_ok() {
+        comes(calls, old);
+    }
+}
+
+/// A look at the monitor, after a few that did not find it.
+fn look<C: Calls>(calls: &mut C) -> Result<Seen<C::Source>, Why> {
+    for _ in 1..LOOKS {
+        if let Ok(seen) = calls.look() {
+            return Ok(seen);
+        }
+        calls.pause();
+    }
+    calls.look()
 }
 
 /// The scales Windows offers. The two calls are made one after the other, so a scale
 /// changing meanwhile is waited for.
-fn offer(calls: &mut impl Calls) -> Result<Offer, Why> {
+fn offer<C: Calls>(calls: &mut C) -> Result<(Offer, C::Source), Why> {
     let mut left = TRIES;
     loop {
-        let said = calls.relative().map_err(|code| Why::Failed {
+        let seen = look(calls)?;
+        if seen.mirrored {
+            return Err(Why::Mirrored);
+        }
+        let said = calls.relative(seen.source).map_err(|code| Why::Failed {
             call: "DisplayConfigGetDeviceInfo",
             code,
         })?;
-        let real = calls.real().ok_or(Why::Gone)?;
-        if let Some(offer) = Offer::new(said, real) {
-            return Ok(offer);
+        if let Some(offer) = Offer::new(said, seen.dpi) {
+            return Ok((offer, seen.source));
         }
         left -= 1;
         if left == 0 {
@@ -217,8 +260,8 @@ fn offer(calls: &mut impl Calls) -> Result<Offer, Why> {
     }
 }
 
-fn set(calls: &mut impl Calls, step: i32) -> Result<(), Why> {
-    calls.set(step).map_err(|code| Why::Failed {
+fn set<C: Calls>(calls: &mut C, source: C::Source, step: i32) -> Result<(), Why> {
+    calls.set(source, step).map_err(|code| Why::Failed {
         call: "DisplayConfigSetDeviceInfo",
         code,
     })
@@ -227,7 +270,7 @@ fn set(calls: &mut impl Calls, step: i32) -> Result<(), Why> {
 /// Whether the monitor gets a scale of `percent` within the time there is.
 fn comes(calls: &mut impl Calls, percent: u16) -> bool {
     for _ in 0..TRIES {
-        if calls.real().is_some_and(|dpi| dpi.percent() == percent) {
+        if calls.look().is_ok_and(|seen| seen.dpi.percent() == percent) {
             return true;
         }
         calls.pause();
@@ -236,17 +279,12 @@ fn comes(calls: &mut impl Calls, percent: u16) -> bool {
 }
 
 /// Which of `paths` (their targets, and the sources of their pictures) is the one to
-/// `target`, whose source can be told a scale of its own.
-pub fn path_to<S: PartialEq>(paths: &[(Target, S)], target: Target) -> Result<usize, Why> {
-    let at = paths
-        .iter()
-        .position(|(to, _)| *to == target)
-        .ok_or(Why::Gone)?;
+/// `target`, and whether another one starts at the same source; none without it.
+pub fn path_to<S: PartialEq>(paths: &[(Target, S)], target: Target) -> Option<(usize, bool)> {
+    let at = paths.iter().position(|(to, _)| *to == target)?;
     let source = &paths[at].1;
-    if paths.iter().filter(|(_, s)| s == source).count() > 1 {
-        return Err(Why::Mirrored);
-    }
-    Ok(at)
+    let mirrored = paths.iter().filter(|(_, s)| s == source).count() > 1;
+    Some((at, mirrored))
 }
 
 #[cfg(test)]
@@ -258,6 +296,13 @@ mod tests {
 
     fn dpi(percent: u16) -> Dpi {
         Dpi::new(u32::from(percent) * 96 / 100).unwrap()
+    }
+
+    fn unreadable() -> Why {
+        Why::Failed {
+            call: "QueryDisplayConfig",
+            code: INVALID_PARAMETER,
+        }
     }
 
     fn relative(min: i32, current: i32, max: i32) -> Relative {
@@ -279,6 +324,13 @@ mod tests {
         coming: Option<(usize, i32)>,
         gone: bool,
         custom: Option<Dpi>,
+        /// The number of its source now.
+        source: u32,
+        mirrored: bool,
+        /// How many looks do not find it yet.
+        hidden: usize,
+        /// The display configuration cannot be read.
+        unreadable: bool,
         sets: Vec<i32>,
         reads: usize,
     }
@@ -292,6 +344,10 @@ mod tests {
         FailsAt(i32),
         /// The monitor gets this step of the list, whatever was asked.
         Gives(i32),
+        /// Nothing, but the monitor gets another source: its old one is another's.
+        Moves,
+        /// Nothing, and another display shows the same picture from then on.
+        Mirrors,
         Removes,
     }
 
@@ -308,6 +364,10 @@ mod tests {
                 coming: None,
                 gone: false,
                 custom: None,
+                source: 1,
+                mirrored: false,
+                hidden: 0,
+                unreadable: false,
                 sets: Vec::new(),
                 reads: 0,
             }
@@ -325,11 +385,28 @@ mod tests {
     }
 
     impl Calls for Monitor {
-        fn real(&mut self) -> Option<Dpi> {
-            (!self.gone).then(|| self.custom.unwrap_or_else(|| dpi(self.percent())))
+        type Source = u32;
+
+        fn look(&mut self) -> Result<Seen<u32>, Why> {
+            if self.unreadable {
+                return Err(unreadable());
+            }
+            if self.hidden > 0 {
+                self.hidden -= 1;
+                return Err(Why::Gone);
+            }
+            if self.gone {
+                return Err(Why::Gone);
+            }
+            Ok(Seen {
+                source: self.source,
+                dpi: self.custom.unwrap_or_else(|| dpi(self.percent())),
+                mirrored: self.mirrored,
+            })
         }
 
-        fn relative(&mut self) -> Result<Relative, u32> {
+        fn relative(&mut self, source: u32) -> Result<Relative, u32> {
+            assert_eq!(source, self.source, "another monitor's");
             self.reads += 1;
             self.says.unwrap_or_else(|| {
                 Ok(relative(
@@ -340,7 +417,9 @@ mod tests {
             })
         }
 
-        fn set(&mut self, step: i32) -> Result<(), u32> {
+        fn set(&mut self, source: u32, step: i32) -> Result<(), u32> {
+            assert_eq!(source, self.source, "another monitor's");
+            assert!(!self.mirrored, "another display's too");
             self.sets.push(step);
             let does = if self.does.len() > 1 {
                 self.does.remove(0)
@@ -360,6 +439,8 @@ mod tests {
                     return Err(INVALID_PARAMETER);
                 }
                 Does::Gives(to) => self.now = to,
+                Does::Moves => self.source += 1,
+                Does::Mirrors => self.mirrored = true,
                 Does::Removes => self.gone = true,
             }
             if let Some((0, to)) = self.coming {
@@ -611,20 +692,124 @@ mod tests {
     }
 
     #[test]
-    fn a_source_shared_with_another_display_keeps_its_scale() {
+    fn a_source_is_known_as_shared() {
         let target = |id| Target {
             adapter: AdapterId(7),
             id,
         };
         let paths = [(target(1), "a"), (target(2), "b"), (target(3), "b")];
-        assert_eq!(path_to(&paths, target(1)), Ok(0));
-        assert_eq!(path_to(&paths, target(2)), Err(Why::Mirrored));
-        assert_eq!(path_to(&paths, target(3)), Err(Why::Mirrored));
-        assert_eq!(path_to(&paths, target(4)), Err(Why::Gone));
+        assert_eq!(path_to(&paths, target(1)), Some((0, false)));
+        assert_eq!(path_to(&paths, target(2)), Some((1, true)));
+        assert_eq!(path_to(&paths, target(3)), Some((2, true)));
+        assert_eq!(path_to(&paths, target(4)), None);
         let elsewhere = Target {
             adapter: AdapterId(8),
             id: 1,
         };
-        assert_eq!(path_to(&paths, elsewhere), Err(Why::Gone));
+        assert_eq!(path_to(&paths, elsewhere), None);
+    }
+
+    /// The list of Windows 10 and 11, as the sources named in `scale.rs` give it.
+    #[test]
+    fn the_steps_are_those_of_windows() {
+        let published = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+        assert_eq!(WINDOWS, published);
+        // A monitor with all of them, 100 % recommended.
+        for (step, percent) in (0..).zip(published) {
+            let offer = Offer::new(relative(0, step, 11), dpi(percent)).unwrap();
+            assert_eq!(offer.step_now(), step);
+        }
+    }
+
+    #[test]
+    fn a_mirrored_monitor_keeps_its_scale() {
+        let mut m = Monitor::new(100, 125, 200);
+        m.mirrored = true;
+        let refused = m.refuses(150);
+        assert_eq!((refused.why, refused.now), (Why::Mirrored, Some(125)));
+        assert_eq!(change(&mut m, 125), Ok(()), "it has that already");
+        assert!(m.sets.is_empty());
+    }
+
+    /// One just added is in the display configuration before it is listed as a monitor.
+    #[test]
+    fn a_monitor_that_appears_late_is_waited_for() {
+        for hidden in 1..5 {
+            let mut m = Monitor::new(125, 125, 200);
+            m.hidden = hidden;
+            assert_eq!(change(&mut m, 150), Ok(()), "{hidden}");
+            assert_eq!((m.percent(), m.sets.as_slice()), (150, &[1][..]));
+        }
+    }
+
+    /// Nor does one missed look later on make it gone.
+    #[test]
+    fn a_monitor_missed_once_is_not_gone() {
+        struct Blinks(Monitor, bool);
+        impl Calls for Blinks {
+            type Source = u32;
+            fn look(&mut self) -> Result<Seen<u32>, Why> {
+                self.1 = !self.1;
+                if self.1 {
+                    self.0.look()
+                } else {
+                    Err(Why::Gone)
+                }
+            }
+            fn relative(&mut self, source: u32) -> Result<Relative, u32> {
+                self.0.relative(source)
+            }
+            fn set(&mut self, source: u32, step: i32) -> Result<(), u32> {
+                self.0.set(source, step)
+            }
+            fn pause(&mut self) {
+                self.0.pause();
+            }
+        }
+        for first in [false, true] {
+            let mut m = Blinks(Monitor::new(125, 100, 200), first);
+            assert_eq!(change(&mut m, 200), Ok(()));
+            let mut m = Blinks(Monitor::new(125, 100, 175), first);
+            let refused = change(&mut m, 200).unwrap_err();
+            assert_eq!(refused.why, Why::TooLarge { max: 175 });
+            assert_eq!(refused.now, Some(100));
+        }
+    }
+
+    #[test]
+    fn a_desktop_that_cannot_be_read_is_not_a_monitor_gone() {
+        let mut m = Monitor::new(100, 100, 200);
+        m.unreadable = true;
+        let refused = m.refuses(150);
+        assert_eq!((&refused.why, refused.now), (&unreadable(), None));
+        let said = refused.to_string();
+        assert_ne!(said, t("pc-errors-no-such-display"));
+        assert!(said.contains("150"), "{said}");
+    }
+
+    /// An error, but the scale is another one: neither the old nor the one asked for.
+    #[test]
+    fn a_wrong_scale_after_an_error_is_put_right_too() {
+        let mut m = Monitor::new(125, 100, 300);
+        m.does = vec![Does::FailsAt(7), Does::Right];
+        let refused = m.refuses(150);
+        assert!(matches!(refused.why, Why::Failed { code, .. } if code == INVALID_PARAMETER));
+        assert_eq!((refused.now, m.percent()), (Some(100), 100));
+        assert_eq!(m.sets, [1, -1]);
+    }
+
+    /// The fake refuses a call for a source that is no longer the monitor's.
+    #[test]
+    fn the_old_step_goes_to_the_same_monitor_only() {
+        let mut m = Monitor::new(125, 100, 200);
+        m.does = vec![Does::Moves, Does::Right];
+        let refused = m.refuses(150);
+        assert_eq!((refused.why, refused.now), (Why::NoEffect, Some(100)));
+        assert_eq!(m.sets, [1, -1]);
+
+        let mut m = Monitor::new(125, 100, 200);
+        m.does = vec![Does::Mirrors];
+        assert_eq!(m.refuses(150).why, Why::NoEffect);
+        assert_eq!(m.sets, [1]);
     }
 }

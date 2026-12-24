@@ -306,6 +306,8 @@ pc-windows-does-not-run-yet = Prostir nie działa jeszcze w systemie Windows
 
 # $scale (Number): the scale asked for, $now (Number): the scale the monitor has, both in percent
 pc-windows-scale-not-changed = Windows nie zmienił skali monitora na { $scale }%. Teraz wynosi { $now }%.
+# $scale (Number): the scale asked for in percent; the one the monitor has could not be read
+pc-windows-scale-not-changed-now-unknown = Windows nie zmienił skali monitora na { $scale }%.
 # $max (Number): the largest scale, $now (Number): the scale the monitor has, both in percent
 pc-windows-scale-too-large = Windows pozwala temu monitorowi na skalę najwyżej { $max }%. Teraz wynosi { $now }%.
 

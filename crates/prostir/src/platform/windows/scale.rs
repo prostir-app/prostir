@@ -10,6 +10,9 @@
 //!   domain): 0x18 and 0x20 bytes, the scale is the source's and not the target's;
 //! - the PowerShell module DisplayConfig, which sets scales with the same structures
 //!   and steps (<https://github.com/MartinGC94/DisplayConfig>, MIT);
+//! - Wine's conformance test of the calls (`test_DisplayConfigSetDeviceInfo` and others
+//!   in `dlls/user32/tests/monitor.c`, LGPL): the same types, fields and twelve steps up
+//!   to 500 %, and it finds the new DPI right after each call;
 //! - Microsoft's "DPI-related APIs and registry settings", for the older setting
 //!   `DesktopDPIOverride` of the same meaning: steps down or up from the default scale.
 //!
@@ -30,8 +33,7 @@ use windows_sys::Win32::Foundation::{ERROR_INVALID_DATA, LUID};
 use super::memory::text;
 use super::outputs::{Info, active_paths, ask, monitors};
 use crate::platform::windows_displays::{Target, adapter_id};
-use crate::platform::windows_pixels::Dpi;
-use crate::platform::windows_steps::{self as steps, Calls, Refused, Relative, Why};
+use crate::platform::windows_steps::{self as steps, Calls, Refused, Relative, Seen, Why};
 
 /// Asks for the scales of a source.
 const GET_SCALES: DISPLAYCONFIG_DEVICE_INFO_TYPE = -3;
@@ -74,43 +76,46 @@ unsafe impl Info for SourceScales {
 /// that does not work it stays at the scale it has, and the error says so to the person,
 /// in their language; the log has the reason.
 ///
-/// Only for monitors of ours: Windows keeps the scale for the monitor from then on.
+/// The caller must pass a monitor our driver made, never a display of the PC or another
+/// program's monitor: nothing here checks whose it is, and Windows keeps the scale for
+/// the monitor from then on.
+///
+/// Takes about 2 s where Windows takes the scale but it has no effect.
 pub fn set(target: Target, percent: u16) -> Result<(), Refused> {
-    let done = match Source::of(target) {
-        Ok(mut source) => steps::change(&mut source, percent).inspect(|()| {
-            info!("{}: scale {percent} %", source.name);
-        }),
-        Err((why, now)) => Err(Refused {
-            why,
-            to: percent,
-            now,
-        }),
-    };
-    done.inspect_err(|e| {
-        warn!(
-            "scale {percent} % not given to target {} ({:?}): it has {:?} %",
-            target.id, e.why, e.now
-        );
-    })
+    match steps::change(&mut Monitor(target), percent) {
+        Ok(()) => {
+            info!("target {}: scale {percent} %", target.id);
+            Ok(())
+        }
+        Err(e) => {
+            warn!(
+                "scale {percent} % not given to target {} ({:?}): it has {:?} %",
+                target.id, e.why, e.now
+            );
+            Err(e)
+        }
+    }
 }
 
+/// The monitor at a target.
+struct Monitor(Target);
+
 /// The source of a monitor's picture, which has the scale.
+#[derive(Clone, Copy)]
 struct Source {
     adapter: LUID,
     id: u32,
-    /// Its name (`\\.\DISPLAY1`).
-    name: String,
 }
 
-impl Source {
-    /// The source of the monitor at `target`; else why it has none of its own, and the
-    /// scale it has, where that is known.
-    fn of(target: Target) -> Result<Self, (Why, Option<u16>)> {
-        let (paths, _) = active_paths().map_err(|e| {
-            let call = "QueryDisplayConfig";
-            let code = e.raw_os_error().unwrap_or_default().cast_unsigned();
-            (Why::Failed { call, code }, None)
-        })?;
+impl Calls for Monitor {
+    type Source = Source;
+
+    fn look(&mut self) -> Result<Seen<Source>, Why> {
+        let failed = |call, e: &std::io::Error| Why::Failed {
+            call,
+            code: e.raw_os_error().unwrap_or_default().cast_unsigned(),
+        };
+        let (paths, _) = active_paths().map_err(|e| failed("QueryDisplayConfig", &e))?;
         let ends: Vec<(Target, Target)> = paths
             .iter()
             .map(|path| {
@@ -122,36 +127,28 @@ impl Source {
                 (end(to.adapterId, to.id), end(from.adapterId, from.id))
             })
             .collect();
-        let source = |at: usize| -> Option<Self> {
-            let info = &paths.get(at)?.sourceInfo;
-            let name: DISPLAYCONFIG_SOURCE_DEVICE_NAME = ask(info.adapterId, info.id).ok()?;
-            Some(Self {
-                adapter: info.adapterId,
-                id: info.id,
-                name: text(&name.viewGdiDeviceName),
-            })
+        let (at, mirrored) = steps::path_to(&ends, self.0).ok_or(Why::Gone)?;
+        let source = Source {
+            adapter: paths[at].sourceInfo.adapterId,
+            id: paths[at].sourceInfo.id,
         };
-        match steps::path_to(&ends, target) {
-            Ok(at) => source(at).ok_or((Why::Gone, None)),
-            Err(why) => {
-                let at = ends.iter().position(|(to, _)| *to == target);
-                let now = at.and_then(source).and_then(|mut s| s.real());
-                Err((why, now.map(Dpi::percent)))
-            }
-        }
-    }
-}
-
-impl Calls for Source {
-    fn real(&mut self) -> Option<Dpi> {
-        let (all, _) = monitors().ok()?;
-        all.into_iter()
-            .find(|m| m.name == self.name)
-            .map(|m| m.output.dpi)
+        let name: DISPLAYCONFIG_SOURCE_DEVICE_NAME =
+            ask(source.adapter, source.id).map_err(|code| Why::Failed {
+                call: "DisplayConfigGetDeviceInfo (name)",
+                code,
+            })?;
+        let name = text(&name.viewGdiDeviceName);
+        let (all, _) = monitors().map_err(|e| failed("EnumDisplayMonitors", &e))?;
+        let monitor = all.iter().find(|m| m.name == name).ok_or(Why::Gone)?;
+        Ok(Seen {
+            source,
+            dpi: monitor.output.dpi,
+            mirrored,
+        })
     }
 
-    fn relative(&mut self) -> Result<Relative, u32> {
-        let said: SourceScales = ask(self.adapter, self.id)?;
+    fn relative(&mut self, source: Source) -> Result<Relative, u32> {
+        let said: SourceScales = ask(source.adapter, source.id)?;
         // A Windows that filled in something else could have changed these too.
         if said.header.r#type != GET_SCALES || said.header.size != size_of_val(&said) as u32 {
             return Err(ERROR_INVALID_DATA);
@@ -163,13 +160,13 @@ impl Calls for Source {
         })
     }
 
-    fn set(&mut self, step: i32) -> Result<(), u32> {
+    fn set(&mut self, source: Source, step: i32) -> Result<(), u32> {
         let scale = SourceScale {
             header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
                 r#type: SET_SCALE,
                 size: size_of::<SourceScale>() as u32,
-                adapterId: self.adapter,
-                id: self.id,
+                adapterId: source.adapter,
+                id: source.id,
             },
             step,
         };
@@ -214,14 +211,13 @@ mod tests {
             }
         };
         for path in &paths {
-            let info = &path.sourceInfo;
-            let name: DISPLAYCONFIG_SOURCE_DEVICE_NAME = ask(info.adapterId, info.id).unwrap();
-            let mut source = Source {
-                adapter: info.adapterId,
-                id: info.id,
-                name: text(&name.viewGdiDeviceName),
-            };
-            let (said, real) = (source.relative(), source.real().unwrap());
+            let to = &path.targetInfo;
+            let mut monitor = Monitor(Target {
+                adapter: adapter_id(to.adapterId.LowPart, to.adapterId.HighPart),
+                id: to.id,
+            });
+            let seen = monitor.look().unwrap();
+            let (said, real) = (monitor.relative(seen.source), seen.dpi);
             say(&format!("{said:?} at {} %", real.percent()));
             match said {
                 Ok(said) => assert!(
@@ -238,20 +234,19 @@ mod tests {
 
     #[test]
     fn a_source_that_is_not_there_has_no_scales() {
-        let mut none = Source {
+        let none = Source {
             adapter: LUID {
                 LowPart: u32::MAX,
                 HighPart: -1,
             },
             id: u32::MAX,
-            name: String::new(),
         };
-        assert!(none.relative().is_err());
-        assert_eq!(none.real(), None);
         let gone = Target {
             adapter: adapter_id(u32::MAX, -1),
             id: u32::MAX,
         };
+        assert!(Monitor(gone).relative(none).is_err());
+        assert!(Monitor(gone).look().is_err());
         // Nothing is set: the monitor is not found first.
         let refused = set(gone, 100).unwrap_err();
         assert!(

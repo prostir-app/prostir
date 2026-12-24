@@ -308,9 +308,11 @@ pc-windows-does-not-run-yet = Prostir ne fonctionne pas encore sous Windows
 ## src/platform/windows/steps.rs
 
 # $scale (Number): the scale asked for, $now (Number): the scale the monitor has, both in percent
-pc-windows-scale-not-changed = Windows n'a pas réglé l'échelle de l'écran sur { $scale } %. Elle est de { $now } %.
+pc-windows-scale-not-changed = Windows n'a pas réglé l'échelle de l'écran sur { $scale } %. Elle est de { $now } %.
+# $scale (Number): the scale asked for in percent; the one the monitor has could not be read
+pc-windows-scale-not-changed-now-unknown = Windows n'a pas réglé l'échelle de l'écran sur { $scale } %.
 # $max (Number): the largest scale, $now (Number): the scale the monitor has, both in percent
-pc-windows-scale-too-large = Windows permet à cet écran une échelle de { $max } % au maximum. Elle est de { $now } %.
+pc-windows-scale-too-large = Windows permet à cet écran une échelle de { $max } % au maximum. Elle est de { $now } %.
 
 ## src/platform/windows/system.rs
 
