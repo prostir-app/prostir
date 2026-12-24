@@ -242,3 +242,14 @@ fn straighten(rgba: &mut [u8]) {
         }
     }
 }
+
+/// What each desktop's outputs give the encoder, by who feeds it: KWin's and Mutter's
+/// streams come from PipeWire, Hyprland's and Sway's from the screencopy. For the test
+/// that pins the encoder's pipelines.
+#[cfg(test)]
+pub fn encoder_inputs() -> Vec<(&'static str, crate::encoder::Input)> {
+    vec![
+        ("pipewire", pipewire::input_for(42, 144_000)),
+        ("screencopy", wlroots::screencopy::input("Prostir-1")),
+    ]
+}

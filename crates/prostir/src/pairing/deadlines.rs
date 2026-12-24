@@ -18,13 +18,14 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use log::warn;
 use prostir_proto::link::Closer;
 
 use crate::events::{Event, EventSink};
+use crate::locks::lock;
 
 /// The timer; its thread ends once this is dropped.
 pub struct Deadlines {
@@ -49,12 +50,6 @@ struct State {
     stop: bool,
     /// The thread ended (see [`EndTimer`]): a connection watched now is closed at once.
     ended: bool,
-}
-
-/// Takes a lock, a poisoned one too: every section under these locks assigns whole
-/// values.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Deadlines {
