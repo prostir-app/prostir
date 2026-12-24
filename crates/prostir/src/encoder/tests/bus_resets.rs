@@ -10,7 +10,9 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use prostir_proto::Codec;
 
-use super::super::{Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input, Shared};
+use super::super::{
+    Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input, Shared, SourceSpec,
+};
 
 /// Far longer than any of it takes on a busy machine.
 const WAIT: Duration = Duration::from_secs(20);
@@ -28,7 +30,9 @@ fn cfg() -> EncoderConfig {
 
 fn input(source: &str) -> Input {
     Input {
-        source: format!("{source} ! video/x-raw,format=I420,width=64,height=64,framerate=30/1"),
+        source: SourceSpec::Elements(format!(
+            "{source} ! video/x-raw,format=I420,width=64,height=64,framerate=30/1"
+        )),
         label: "test".into(),
         frame_rate: None,
         live: true,

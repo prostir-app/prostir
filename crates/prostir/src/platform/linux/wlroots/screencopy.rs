@@ -19,7 +19,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::pointer::Overlay;
-use crate::encoder::{Input, Pause};
+use crate::encoder::{Input, Pause, SourceSpec};
 use anyhow::{Context, Result, anyhow, bail};
 use gstreamer as gst;
 use gstreamer_allocators::prelude::*;
@@ -54,13 +54,11 @@ const HELD_READY: Duration = Duration::from_millis(25);
 /// decoding in the headset.
 const KEEPALIVE: Duration = Duration::from_secs(2);
 
-/// The encoder input for output `name`: an `appsrc` the capture pushes frames into.
+/// The encoder input for output `name`: the capture pushes its frames.
 pub fn input(name: &str) -> Input {
     Input {
         // Caps are set by the capture once it knows the frame size and format.
-        source: "appsrc name=src is-live=true format=time do-timestamp=true \
-                 max-buffers=2 leaky-type=downstream"
-            .to_owned(),
+        source: SourceSpec::Pushed { max_waiting: 2 },
         label: name.to_owned(),
         frame_rate: None,
         live: false,

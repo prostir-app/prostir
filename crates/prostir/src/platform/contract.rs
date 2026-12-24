@@ -664,7 +664,8 @@ pub enum OutputHealth {
 /// Where an output's frames come from.
 #[derive(Debug, Clone)]
 pub struct FrameSource {
-    /// The start of the encoder's pipeline.
+    /// What the encoder reads the frames from, and what it is told of them: data, no
+    /// part of a pipeline (see [`crate::encoder::SourceSpec`]).
     pub input: Input,
     /// Who makes the frames.
     #[cfg_attr(
@@ -1025,6 +1026,7 @@ pub struct ActiveWindow {
 #[cfg(test)]
 mod windows_shape {
     use super::*;
+    use crate::encoder::SourceSpec;
 
     /// A Windows PC with our display driver: monitors one at a time, physical pixels with
     /// the primary at (0, 0), scales in steps, refresh rates the driver offers.
@@ -1081,7 +1083,7 @@ mod windows_shape {
         // Our monitor's frames straight from the driver's swap chain, on its card.
         let driver = FrameSource {
             input: Input {
-                source: "appsrc name=src".into(),
+                source: SourceSpec::Pushed { max_waiting: 1 },
                 label: "Prostir-1".into(),
                 frame_rate: None,
                 live: false,
@@ -1093,7 +1095,7 @@ mod windows_shape {
         // A display of the PC through Desktop Duplication.
         let duplication = FrameSource {
             input: Input {
-                source: "d3d11screencapturesrc capture-api=dxgi".into(),
+                source: SourceSpec::Pushed { max_waiting: 1 },
                 label: "DISPLAY1".into(),
                 frame_rate: None,
                 live: false,
@@ -1105,7 +1107,6 @@ mod windows_shape {
         for source in [&driver, &duplication] {
             assert_eq!(source.adapter(), Some(gpu));
             assert!(matches!(source.memory, Memory::D3D11 { adapter } if adapter == gpu));
-            assert!(!source.input.source.is_empty());
         }
         assert_ne!(driver.origin, duplication.origin);
         assert_ne!(driver.cursor, duplication.cursor);

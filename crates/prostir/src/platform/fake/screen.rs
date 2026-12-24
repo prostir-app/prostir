@@ -35,9 +35,6 @@ use gstreamer_base::prelude::*;
 use gstreamer_base::subclass::prelude::*;
 use gstreamer_video as gst_video;
 
-/// The GStreamer element name of the source.
-pub const ELEMENT: &str = "prostirfakescreen";
-
 /// How long a still screen waits to send its picture again (`PROSTIR_FAKE_KEEPALIVE_MS`).
 fn keepalive() -> Option<std::time::Duration> {
     static EVERY: LazyLock<Option<std::time::Duration>> = LazyLock::new(|| {
@@ -223,7 +220,12 @@ fn register() -> Result<()> {
     static DONE: Mutex<bool> = Mutex::new(false);
     let mut done = DONE.lock().unwrap();
     if !*done {
-        gst::Element::register(None, ELEMENT, gst::Rank::NONE, ScreenSrc::static_type())?;
+        gst::Element::register(
+            None,
+            crate::encoder::FAKE_SCREEN,
+            gst::Rank::NONE,
+            ScreenSrc::static_type(),
+        )?;
         *done = true;
     }
     Ok(())

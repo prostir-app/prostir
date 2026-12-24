@@ -49,7 +49,7 @@ use pw::spa::pod::Pod;
 use pw::spa::sys as ss;
 use pw::stream::{Stream, StreamFlags, StreamRc, StreamState};
 
-use crate::encoder::{Input, Pause, SourceFailed};
+use crate::encoder::{Input, Pause, SourceFailed, SourceSpec};
 use frames::{Pictures, Slots};
 use meta::Sightings;
 use pointer::CursorTap;
@@ -125,7 +125,7 @@ pub fn frame_rate(mhz: u32) -> gstreamer::Fraction {
 }
 
 /// The encoder's input for KWin's PipeWire node `node` of an output at `refresh` mHz:
-/// an `appsrc` the feed pushes KWin's frames into ([`Feed`]).
+/// the feed pushes KWin's frames ([`Feed`]).
 ///
 /// KWin's stream says no frame rate (`0/1`, frames come when the screen changes),
 /// and an encoder without one budgets badly, so it is told the output's refresh rate
@@ -150,9 +150,7 @@ pub fn input_for(node: u32, refresh: u32) -> Input {
         // sends nothing and the feed sends the last frame again every 750 ms (see
         // `KEEPALIVE_MS`). One frame waits in it at most, a newer one taking its
         // place: the encoder lagging holds few of KWin's buffers.
-        source: "appsrc name=src is-live=true format=time do-timestamp=true \
-                 max-buffers=1 leaky-type=downstream"
-            .to_owned(),
+        source: SourceSpec::Pushed { max_waiting: 1 },
         label: format!("node {node}"),
         frame_rate: Some(frame_rate(refresh)),
         live: true,

@@ -2,7 +2,7 @@ use super::super::WantedScreen;
 use super::encoders::{encoder_sink, kept_note};
 use super::place::{follow_rescaled, origin_at};
 use super::*;
-use crate::encoder::Input;
+use crate::encoder::{Input, SourceSpec};
 use crate::platform::{
     AddModel, Cursor, DesktopCaps, FrameSource, Memory, Origin, Outputs, PhysicalDisplay, Pointer,
     ScaleRefused, Scales, Windows,
@@ -127,8 +127,10 @@ impl Output for StubOutput {
     fn source(&self) -> FrameSource {
         FrameSource {
             input: Input {
-                source: "videotestsrc is-live=true ! video/x-raw,width=64,height=32,framerate=30/1"
-                    .into(),
+                source: SourceSpec::Elements(
+                    "videotestsrc is-live=true ! video/x-raw,width=64,height=32,framerate=30/1"
+                        .into(),
+                ),
                 label: self.key.to_string(),
                 frame_rate: None,
                 live: true,

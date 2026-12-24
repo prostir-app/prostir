@@ -28,6 +28,7 @@ mod choice;
 mod gate;
 mod gpu;
 mod probe;
+mod source;
 
 pub use choice::{Backend, Choice, Kind, Wanted, codec_label, note};
 pub use gate::{Gate, Level};
@@ -35,6 +36,9 @@ pub use gpu::GpuDevices;
 #[cfg(all(target_os = "linux", not(feature = "fake-desktop")))]
 pub use probe::file_identity;
 pub use probe::{Next, catalog, probe_timeout, settle, start_probing};
+#[cfg(feature = "fake-desktop")]
+pub use source::FAKE_SCREEN;
+pub use source::SourceSpec;
 
 use crate::frame_pool::FramePool;
 use crate::i18n::t;
@@ -563,13 +567,12 @@ impl Tuning {
     }
 }
 
-/// Where the frames come from: the start of the pipeline, made by the platform (a
-/// PipeWire node on KDE, frames pushed by a capture on Hyprland).
+/// Where the frames come from, and what the encoder is told of them that they do not say
+/// themselves. The platform makes it, as data: the start of the pipeline is written from
+/// it in `source.rs`.
 #[derive(Debug, Clone)]
 pub struct Input {
-    /// GStreamer source elements. Frames the platform pushes itself go into an `appsrc`
-    /// named `src` (see [`Encoder::appsrc`]).
-    pub source: String,
+    pub source: SourceSpec,
     /// What it is, for logs: `node 42`, `Prostir-1`.
     pub label: String,
     /// The frame rate the encoder is told when the source says none (KWin's PipeWire
@@ -584,13 +587,13 @@ pub struct Input {
 fn pipeline_description(input: &Input, cfg: &EncoderConfig) -> Result<String> {
     Ok(format!(
         "{} ! appsink name=sink sync=false max-buffers=8",
-        encoding(input, cfg)?
+        encoding(&input.source.elements()?, &input.label, cfg)?
     ))
 }
 
-/// The pipeline from the source to the encoded frames, without the sink.
-fn encoding(input: &Input, cfg: &EncoderConfig) -> Result<String> {
-    let source = &input.source;
+/// The pipeline from the elements `source` to the encoded frames, without the sink;
+/// `label` as in [`Input::label`].
+fn encoding(source: &str, label: &str, cfg: &EncoderConfig) -> Result<String> {
     let (encoder, parser, caps) = match (cfg.codec, cfg.backend) {
         (Codec::Av1, _) | (Codec::H265, Backend::X264) => {
             bail!("no encoder for {:?} on {:?}", cfg.codec, cfg.backend)
@@ -678,7 +681,7 @@ fn encoding(input: &Input, cfg: &EncoderConfig) -> Result<String> {
     } else {
         ""
     };
-    let queue = queue_name(input);
+    let queue = queue_name(label);
     Ok(format!(
         "{source} ! queue name={queue} max-size-buffers=2 leaky=downstream{stamp} ! {encoder} \
          ! {parser} ! {caps}"
@@ -688,8 +691,8 @@ fn encoding(input: &Input, cfg: &EncoderConfig) -> Result<String> {
 /// The queue right after the source, whose thread converts and encodes: named after
 /// the output (`q-node-42`, `q-Prostir-1`), so the system's list of threads tells
 /// whose it is.
-fn queue_name(input: &Input) -> String {
-    format!("q-{}", input.label)
+fn queue_name(label: &str) -> String {
+    format!("q-{label}")
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
@@ -896,7 +899,7 @@ impl Encoder {
         tune(&pipeline, cfg);
         // The source's last pad, before the queue.
         if let Some(pad) = pipeline
-            .by_name(&queue_name(input))
+            .by_name(&queue_name(&input.label))
             .and_then(|q| q.static_pad("sink"))
             .and_then(|p| p.peer())
         {
@@ -918,7 +921,7 @@ impl Encoder {
         // The queue before the encoder is full when a frame comes: the encoder is
         // still busy with the frames before, and the oldest is dropped (a frame of a
         // monitor faster than the encoder).
-        if let Some(queue) = pipeline.by_name(&queue_name(input)) {
+        if let Some(queue) = pipeline.by_name(&queue_name(&input.label)) {
             let gate = Arc::clone(paused.gate());
             queue.connect("overrun", false, move |_| {
                 gate.dropped();
@@ -1282,7 +1285,8 @@ impl Encoder {
         self.note = note;
     }
 
-    /// The `appsrc` to push frames into, when the input has one.
+    /// The `appsrc` to push frames into, when they are pushed
+    /// ([`SourceSpec::Pushed`]).
     #[cfg_attr(
         feature = "fake-desktop",
         expect(dead_code, reason = "the fake desktop pushes no frames")
@@ -1908,6 +1912,7 @@ mod tests {
 
         use super::{
             Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input, SourceFailed,
+            SourceSpec,
         };
         gst::init().unwrap();
         if gst::ElementFactory::find("x264enc").is_none() {
@@ -1915,9 +1920,11 @@ mod tests {
             return;
         }
         let input = Input {
-            source: "filesrc location=/nonexistent/prostir-test ! \
-                     rawvideoparse width=64 height=64 format=i420"
-                .into(),
+            source: SourceSpec::Elements(
+                "filesrc location=/nonexistent/prostir-test ! \
+                 rawvideoparse width=64 height=64 format=i420"
+                    .into(),
+            ),
             label: "test".into(),
             frame_rate: None,
             live: false,
@@ -1959,17 +1966,19 @@ mod tests {
         use std::sync::{Arc, Mutex};
         use std::time::Duration;
 
-        use super::{Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input};
+        use super::{Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input, SourceSpec};
         gst::init().unwrap();
         if gst::ElementFactory::find("x264enc").is_none() {
             eprintln!("skipped: no x264enc");
             return;
         }
         let input = Input {
-            source: "appsrc name=src is-live=true format=time do-timestamp=true \
-                     max-buffers=2 leaky-type=downstream \
-                     caps=video/x-raw,format=I420,width=64,height=64,framerate=30/1"
-                .into(),
+            source: SourceSpec::Elements(
+                "appsrc name=src is-live=true format=time do-timestamp=true \
+                 max-buffers=2 leaky-type=downstream \
+                 caps=video/x-raw,format=I420,width=64,height=64,framerate=30/1"
+                    .into(),
+            ),
             label: "test".into(),
             frame_rate: None,
             live: true,
@@ -2131,14 +2140,9 @@ mod tests {
     /// it a converter or encoder may guess by the picture's size.
     #[test]
     fn every_encoder_takes_bt709() {
-        use super::{Backend, EncoderConfig, Input, encoding};
+        use super::{Backend, EncoderConfig, encoding};
         use prostir_proto::Codec::{H264, H265};
-        let input = Input {
-            source: "videotestsrc ! video/x-raw,width=3840,height=2160".into(),
-            label: "test".into(),
-            frame_rate: None,
-            live: false,
-        };
+        let source = "videotestsrc ! video/x-raw,width=3840,height=2160";
         gst::init().unwrap();
         for (backend, codec, encoder) in [
             (Backend::X264, H264, "x264enc"),
@@ -2156,7 +2160,7 @@ mod tests {
                     sharp: Some(false),
                     rows_up,
                 };
-                let pipeline = encoding(&input, &cfg).unwrap();
+                let pipeline = encoding(source, "test", &cfg).unwrap();
                 let (before, _) = pipeline
                     .split_once(&format!("! {encoder} name=enc "))
                     .unwrap_or_else(|| panic!("no {encoder}: {pipeline}"));
@@ -2180,14 +2184,8 @@ mod tests {
     /// CPU after it), and only then; the CPU's way runs.
     #[test]
     fn rows_bottom_first_where_the_colours_are_converted() {
-        use super::{Backend, EncoderConfig, Input, encoding};
-        let input = Input {
-            source: "videotestsrc num-buffers=3 ! video/x-raw,width=320,height=180,framerate=60/1"
-                .into(),
-            label: "test".into(),
-            frame_rate: None,
-            live: false,
-        };
+        use super::{Backend, EncoderConfig, encoding};
+        let source = "videotestsrc num-buffers=3 ! video/x-raw,width=320,height=180,framerate=60/1";
         let cfg = |backend, codec, rows_up| EncoderConfig {
             codec,
             bitrate_kbps: 1000,
@@ -2223,9 +2221,9 @@ mod tests {
                 "vapostproc name=enc_in video-direction=vert !",
             ),
         ] {
-            let turned = encoding(&input, &cfg(backend, codec, true)).unwrap();
+            let turned = encoding(source, "test", &cfg(backend, codec, true)).unwrap();
             assert!(turned.contains(flip), "{turned}");
-            let plain = encoding(&input, &cfg(backend, codec, false)).unwrap();
+            let plain = encoding(source, "test", &cfg(backend, codec, false)).unwrap();
             assert!(!plain.contains("video-direction"), "{plain}");
         }
         // Whether this PC's VA-API card keeps the direction: asked without failing,
@@ -2237,7 +2235,7 @@ mod tests {
         }
         let description = format!(
             "{} ! fakesink",
-            encoding(&input, &cfg(Backend::X264, H264, true)).unwrap()
+            encoding(source, "test", &cfg(Backend::X264, H264, true)).unwrap()
         );
         let pipeline = gst::parse::launch(&description).unwrap();
         pipeline.set_state(gst::State::Playing).unwrap();
@@ -2482,9 +2480,7 @@ mod live {
                     .downcast::<gst::Pipeline>()
                     .unwrap();
                     let input = Input {
-                        source: "appsrc name=src is-live=true format=time do-timestamp=true \
-                                 max-buffers=2 leaky-type=downstream"
-                            .into(),
+                        source: super::SourceSpec::Pushed { max_waiting: 2 },
                         label: format!("measure {i}"),
                         frame_rate: None,
                         live: false,
