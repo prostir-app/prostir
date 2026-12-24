@@ -26,6 +26,8 @@
 
 use std::fmt;
 use std::io;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::link::{Class, MAX_RECORD, RecordSender};
 
@@ -150,14 +152,73 @@ impl From<PacketError> for io::Error {
     }
 }
 
+/// The bytes of an encoded frame or a slice of sound, held by everyone who still has
+/// to send them: a clone is one more reference to the same bytes, never a copy. They
+/// do not change while two hold them; the memory can be filled again once only its
+/// owner does (see [`FrameBytes::refill`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameBytes(Arc<Vec<u8>>);
+
+impl FrameBytes {
+    /// Their memory, to be filled again; `None` while anyone else holds them. The
+    /// reference count of the `Arc` orders this after the last read of whoever let go.
+    pub fn refill(&mut self) -> Option<&mut Vec<u8>> {
+        Arc::get_mut(&mut self.0)
+    }
+}
+
+impl From<Vec<u8>> for FrameBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(bytes))
+    }
+}
+
+impl Deref for FrameBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// What follows a message's head.
+#[derive(Debug, Clone)]
+enum Body {
+    /// This message's alone.
+    Own(Vec<u8>),
+    /// Held by other messages too: the same frame to another session.
+    Shared(FrameBytes),
+}
+
+impl Deref for Body {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Own(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+}
+
+/// The same bytes, whoever holds them.
+impl PartialEq for Body {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for Body {}
+
 /// A message ready to be sent: its header and the fields before its data (`head`),
 /// then the rest (`body`). Frame data and sound are moved into the body as they are,
-/// so they are copied only once, into the record.
+/// or shared with other messages (see [`FrameBytes`]), so they are copied only once,
+/// into the record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Encoded {
     head: [u8; MAX_HEAD],
     head_len: u8,
-    body: Vec<u8>,
+    body: Body,
 }
 
 impl Encoded {
@@ -165,6 +226,16 @@ impl Encoded {
     /// payload a length cannot say, and for more fields before the body than the head
     /// holds (`MAX_HEAD - 5` bytes).
     pub fn new(tag: u8, fields: &[u8], body: Vec<u8>) -> io::Result<Self> {
+        Self::with_body(tag, fields, Body::Own(body))
+    }
+
+    /// The same message as [`Encoded::new`] with these bytes makes, holding a reference
+    /// to them instead of its own.
+    pub(crate) fn sharing(tag: u8, fields: &[u8], body: FrameBytes) -> io::Result<Self> {
+        Self::with_body(tag, fields, Body::Shared(body))
+    }
+
+    fn with_body(tag: u8, fields: &[u8], body: Body) -> io::Result<Self> {
         let too_large = || io::Error::new(io::ErrorKind::InvalidInput, "message too large");
         let len = fields
             .len()
@@ -219,8 +290,12 @@ impl Encoded {
     }
 
     /// Its body back, once it is sent, to be filled again (see [`Outgoing::into_message`]).
+    /// Shared bytes stay with who shares them: an empty one then.
     pub fn into_body(self) -> Vec<u8> {
-        self.body
+        match self.body {
+            Body::Own(bytes) => bytes,
+            Body::Shared(_) => Vec::new(),
+        }
     }
 
     /// Its bytes from `start`, `n` of them, as two slices (as many as there are).

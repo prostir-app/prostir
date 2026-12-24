@@ -90,7 +90,7 @@ use std::io::{self, Read, Write};
 
 use input::{Button, TouchPhase};
 use link::RecordReceiver;
-use packet::{Assembler, Encoded, Limits, Message};
+use packet::{Assembler, Encoded, FrameBytes, Limits, Message};
 use request::{Asked, Command, Outcome, Request};
 use state::{
     Access, Battery, DecoderPixels, DisplayId, Displays, Encoding, ErrorCode, Focus, Gen,
@@ -745,6 +745,40 @@ const AUDIO_HEAD: usize = 4 + 8;
 /// [`ClientMsg::Up`] before its data: up, seq, at.
 const UP_HEAD: usize = 1 + 4 + 8;
 
+/// The fields of [`HostMsg::Frame`] before its data, as `Wire` writes them, in an
+/// array: no memory taken.
+fn frame_head(
+    id: DisplayId,
+    generation: Gen,
+    seq: u32,
+    keyframe: bool,
+    pts_us: u64,
+) -> [u8; FRAME_HEAD] {
+    let mut head = [0u8; FRAME_HEAD];
+    let flags = if keyframe { FRAME_KEYFRAME } else { 0 };
+    let fields =
+        id.0.to_le_bytes()
+            .into_iter()
+            .chain(generation.0.to_le_bytes())
+            .chain(seq.to_le_bytes())
+            .chain([flags])
+            .chain(pts_us.to_le_bytes());
+    for (h, b) in head.iter_mut().zip(fields) {
+        *h = b;
+    }
+    head
+}
+
+/// The fields of [`HostMsg::Audio`] before its sound, as [`frame_head`] writes a frame's.
+fn audio_head(seq: u32, at: u64) -> [u8; AUDIO_HEAD] {
+    let mut head = [0u8; AUDIO_HEAD];
+    let fields = seq.to_le_bytes().into_iter().chain(at.to_le_bytes());
+    for (h, b) in head.iter_mut().zip(fields) {
+        *h = b;
+    }
+    head
+}
+
 /// The first payload bytes of a message from the PC kept apart from its data, so
 /// the data of a frame or a slice of sound is the body as it came (see
 /// [`packet::Assembler`]).
@@ -896,35 +930,36 @@ impl HostMsg {
                 pts_us,
                 data,
             } => {
-                // The fields as `Wire` writes them, in an array: no memory taken.
-                let mut head = [0u8; FRAME_HEAD];
-                let flags = if keyframe { FRAME_KEYFRAME } else { 0 };
-                let fields =
-                    id.0.to_le_bytes()
-                        .into_iter()
-                        .chain(generation.0.to_le_bytes())
-                        .chain(seq.to_le_bytes())
-                        .chain([flags])
-                        .chain(pts_us.to_le_bytes());
-                for (h, b) in head.iter_mut().zip(fields) {
-                    *h = b;
-                }
+                let head = frame_head(id, generation, seq, keyframe, pts_us);
                 Encoded::new(tag::FRAME, &head, data)
             }
-            HostMsg::Audio { seq, at, pcm } => {
-                let mut head = [0u8; AUDIO_HEAD];
-                let fields = seq.to_le_bytes().into_iter().chain(at.to_le_bytes());
-                for (h, b) in head.iter_mut().zip(fields) {
-                    *h = b;
-                }
-                Encoded::new(tag::AUDIO, &head, pcm)
-            }
+            HostMsg::Audio { seq, at, pcm } => Encoded::new(tag::AUDIO, &audio_head(seq, at), pcm),
             other => {
                 let mut fields = Vec::new();
                 other.put_fields(&mut fields).map_err(unsendable)?;
                 Encoded::new(other.wire_tag(), &[], fields)
             }
         }
+    }
+
+    /// The bytes of [`HostMsg::Frame`] with these fields, holding `data` instead of
+    /// owning it: one frame goes to several headsets without a copy for each.
+    pub fn encode_frame(
+        id: DisplayId,
+        generation: Gen,
+        seq: u32,
+        keyframe: bool,
+        pts_us: u64,
+        data: FrameBytes,
+    ) -> io::Result<Encoded> {
+        let head = frame_head(id, generation, seq, keyframe, pts_us);
+        Encoded::sharing(tag::FRAME, &head, data)
+    }
+
+    /// The bytes of [`HostMsg::Audio`] with these fields, holding `pcm` as
+    /// [`HostMsg::encode_frame`] holds a frame's data.
+    pub fn encode_audio(seq: u32, at: u64, pcm: FrameBytes) -> io::Result<Encoded> {
+        Encoded::sharing(tag::AUDIO, &audio_head(seq, at), pcm)
     }
 
     /// The message put together in `m`; `None` for a tag this build does not know

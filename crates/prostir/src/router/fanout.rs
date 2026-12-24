@@ -2,16 +2,19 @@
 //! frame to every headset that takes its stream, each with its own start and numbers,
 //! and a slice of sound to every headset on the head, held back while silent.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Instant;
 
 use log::info;
+use prostir_proto::packet::FrameBytes;
 use prostir_proto::{AUDIO_CHANNELS, MAX_SOUND_PIECE};
 
 use super::{Router, Routes, StreamSlot, big_frame, same_headset};
 use crate::cursor::CursorTx;
 use crate::encoder::FrameTiming;
 use crate::events::{Event, EventSink};
+use crate::frame_pool::FramePool;
 use crate::locks::{self, Ordered};
 use crate::outbox::delivery::{Delivered, FrameOut, Taking};
 use crate::screen::ScreenId;
@@ -77,20 +80,13 @@ impl Router {
     /// number and its first sample's (`Audio.seq`, `Audio.at`), counted also through
     /// what is held back or dropped, so the headset tells silence from loss. A slice
     /// longer than a message holds goes in several; a half sample at its end is left
-    /// out.
-    pub fn send_audio(&self, mut pcm: Vec<u8>) {
+    /// out. The slice is the capture's: it is copied once, for all the headsets.
+    pub fn send_audio(&self, pcm: &[u8]) {
         let frame = 2 * AUDIO_CHANNELS as usize;
-        pcm.truncate(pcm.len() - pcm.len() % frame);
-        if pcm.is_empty() {
-            return;
+        let (pcm, _half) = pcm.split_at(pcm.len() - pcm.len() % frame);
+        for piece in pcm.chunks(MAX_SOUND_PIECE) {
+            self.sound.send(piece, frame);
         }
-        if pcm.len() > MAX_SOUND_PIECE {
-            for piece in pcm.chunks(MAX_SOUND_PIECE) {
-                self.send_audio(piece.to_vec());
-            }
-            return;
-        }
-        self.sound.send(pcm, frame);
     }
 }
 
@@ -111,6 +107,19 @@ struct Sound {
     /// The control loop's route table, as the router had it last (see
     /// `StreamSlot::routes`).
     routes: Arc<Routes>,
+    /// The memory of the slices, which every headset's outbox holds until it sent them.
+    pool: FramePool,
+}
+
+impl Sound {
+    /// `len` bytes written by `write`, in memory of the pool.
+    fn slice(&mut self, len: usize, write: impl FnOnce(&mut Vec<u8>)) -> FrameBytes {
+        let Ok(slice) = self.pool.fill(len, Instant::now(), |to| {
+            write(to);
+            Ok::<_, Infallible>(())
+        });
+        slice
+    }
 }
 
 impl Default for SoundTx {
@@ -122,6 +131,7 @@ impl Default for SoundTx {
                     quiet: Quiet::default(),
                     audio_at: 0,
                     routes: Arc::default(),
+                    pool: FramePool::default(),
                 },
             ),
         }
@@ -131,32 +141,24 @@ impl Default for SoundTx {
 impl SoundTx {
     /// A slice of sound of whole samples, `frame` bytes each, at most a message long
     /// (see [`Router::send_audio`]).
-    fn send(&self, pcm: Vec<u8>, frame: usize) {
+    fn send(&self, pcm: &[u8], frame: usize) {
         let mut sound = self.state.lock();
         let samples = (pcm.len() / frame) as u64;
         let at = sound.audio_at;
         sound.audio_at += samples;
-        let primed = match sound.quiet.pass(&pcm) {
+        let primed = match sound.quiet.pass(pcm) {
             Pass::Hold => return,
             Pass::Send => 0,
             Pass::AfterSilence(n) => n,
         };
-        // The last headset takes the slice as it is, the others a copy.
-        let mut worn = sound
-            .routes
-            .iter()
-            .filter(|(_, route)| route.worn)
-            .peekable();
-        let mut pcm = Some(pcm);
-        while let Some((_, route)) = worn.next() {
-            let pcm = if worn.peek().is_some() {
-                pcm.clone()
-            } else {
-                pcm.take()
-            };
-            if let Some(pcm) = pcm {
-                route.tx.deliver_audio(at, samples, primed, pcm);
-            }
+        if !sound.routes.iter().any(|(_, route)| route.worn) {
+            return;
+        }
+        let slice = sound.slice(pcm.len(), |to| to.extend_from_slice(pcm));
+        let silence = (primed > 0).then(|| sound.slice(pcm.len(), |to| to.resize(pcm.len(), 0)));
+        let primed = silence.as_ref().map(|silence| (primed, silence));
+        for (_, route) in sound.routes.iter().filter(|(_, route)| route.worn) {
+            route.tx.deliver_audio(at, samples, primed, &slice);
         }
     }
 
@@ -288,7 +290,7 @@ impl StreamTx {
         &self,
         pts_us: u64,
         keyframe: bool,
-        data: Vec<u8>,
+        data: &FrameBytes,
         timing: Option<FrameTiming>,
     ) -> bool {
         let id = self.id;
@@ -310,7 +312,7 @@ impl StreamTx {
         if keyframe {
             slot.keyframe_at = Some(now);
             if let Some(tx) = slot.snapshot.take() {
-                let _ = tx.try_send(data.clone());
+                let _ = tx.try_send(FrameBytes::clone(data));
             }
         }
         let key_now = slot.fan_out(id, pts_us, keyframe, data);
@@ -336,11 +338,12 @@ impl StreamTx {
 
 impl StreamSlot {
     /// A frame of stream `id` to every headset that takes it now (each numbered and
-    /// queued under its own outbox's lock, one after the other); whether to ask the
-    /// encoder for a keyframe at once (a stream without its size yet). The headsets
-    /// that begin to wait for a keyframe with it are left in `waits`: each is told
-    /// once, until a frame is queued for it again or it stops taking the stream.
-    fn fan_out(&mut self, id: ScreenId, pts_us: u64, keyframe: bool, data: Vec<u8>) -> bool {
+    /// queued under its own outbox's lock, one after the other, all with the same
+    /// bytes); whether to ask the encoder for a keyframe at once (a stream without its
+    /// size yet). The headsets that begin to wait for a keyframe with it are left in
+    /// `waits`: each is told once, until a frame is queued for it again or it stops
+    /// taking the stream.
+    fn fan_out(&mut self, id: ScreenId, pts_us: u64, keyframe: bool, data: &FrameBytes) -> bool {
         self.last_frames = [Some(Instant::now()), self.last_frames[0]];
         let mut waits = std::mem::take(&mut self.waits);
         waits.clear();
@@ -354,32 +357,6 @@ impl StreamSlot {
             name: &self.name,
             since: self.since,
         };
-        let taking = |route: &super::Route| Taking {
-            worn: route.worn,
-            listed: route.worn && route.published.contains(&id),
-        };
-        let fits = |session| !self.too_big_for.contains(&session);
-        // The last headset that takes the frame gets it as it is, the others a copy.
-        // With more than one that may, each from the end is asked whether it would, up
-        // to the first that would. Meanwhile a headset can only stop taking it (its
-        // outbox drops a late frame, its session ends), never begin: the one asked
-        // gets the frame whole, or nobody does and the copies were all there was.
-        let mut may = self
-            .routes
-            .iter()
-            .filter(|(session, route)| taking(route).listed && fits(*session));
-        let last_taker = match (may.next(), may.next()) {
-            (None, _) => None,
-            (Some((session, _)), None) => Some(session),
-            (Some(_), Some(_)) => self
-                .routes
-                .iter()
-                .rev()
-                .filter(|(session, route)| taking(route).listed && fits(*session))
-                .find(|(_, route)| route.tx.would_take(&frame))
-                .map(|(session, _)| session),
-        };
-        let mut data = Some(data);
         // Asked at once (a stream without its size yet); the headsets that wait for
         // one the control loop asks for.
         let mut key_now = false;
@@ -387,15 +364,19 @@ impl StreamSlot {
             // Nothing of it goes to a headset too small for it, nor changes there; one
             // that is off is marked once (it waits for a fresh picture), then nothing
             // changes there either. Their outboxes are not touched.
-            if !fits(session) || (!route.worn && self.marked_off.contains(&session)) {
+            if self.too_big_for.contains(&session)
+                || (!route.worn && self.marked_off.contains(&session))
+            {
                 continue;
             }
-            let taking = taking(route);
-            let last = last_taker == Some(session);
+            let taking = Taking {
+                worn: route.worn,
+                listed: route.worn && route.published.contains(&id),
+            };
             if !route.worn {
                 self.marked_off.push(session);
             }
-            match route.tx.deliver_frame(&frame, taking, &mut data, last) {
+            match route.tx.deliver_frame(&frame, taking, data) {
                 Delivered::NoSize => key_now = true,
                 // Told once, as it begins to wait.
                 Delivered::Waits { began: true } => waits.push(session),

@@ -67,19 +67,26 @@ local API.
    Windows the card's own encoder takes D3D11 textures), from the encoders `probe.rs`
    found to work, with one CUDA context or D3D11 device per card (`encoder::gpu`). An
    encoder that does not open moves that output alone to the next encoder
-   (`EncoderEvent::Unopened`).
+   (`EncoderEvent::Unopened`). The appsink's callback copies each encoded frame out of
+   GStreamer's memory once, into a buffer of the encoder's own pool (`frame_pool.rs`),
+   and gives GStreamer's back at once, so a slow headset can never keep a buffer an
+   encoder needs. Mapping GStreamer's buffer and holding it instead would save no copy
+   with VA-API: its H.264 and H.265 come from the parser in two pieces, which mapping
+   joins in new memory (seen with Intel's, GStreamer 1.28). The buffer is free again
+   once the last session sent or dropped the frame (`FrameBytes`, a reference count). A
+   pool with no free buffer gives new memory and never waits; it is bounded, and lets
+   go of a buffer (a keyframe's) not used for 10 s.
 4. **The router.** Each encoded access unit goes, on the encoder's thread, through the
    routes the control loop published (`router`). A stream is encoded once and fans out
    to every session; what each headset has of it (announced, frame numbers, waiting for
-   a keyframe) is per session. The last session takes the frame's bytes as they are and
-   every other session gets a copy (`fan_out`'s `data.clone()`), so with one headset
-   nothing is copied. Sharing one reference between sessions is planned (#386).
+   a keyframe) is per session, and its bytes are the same memory for all of them: a
+   session more copies nothing.
 5. **The outbox.** `outbox::Outbox` queues per session, by priority: control, then the
    newest pointer position, then sound, then video, streams taking turns a packet each.
    Big frames go in packets of `FRAGMENT` bytes so sound waits at most one packet. A
    video frame that waited too long is dropped with the frames after it up to the next
-   keyframe. From the router to the writer a frame's bytes move without a further copy;
-   encryption copies them once, into the record.
+   keyframe. From the router to the writer a frame's bytes are not copied; encryption
+   copies them once for its session, into the record.
 6. **The writer.** One writer thread per session takes `Outbox::next`, encrypts the
    record (`link::tcp`, buffers kept for the connection: sending allocates nothing) and
    sends it at the pace `pacing.rs` allows (round trip watched, BBR-like).
@@ -566,18 +573,21 @@ is told in their language.
   keyboard; on the headset `alloc_count.rs` logs allocations per frame and the selftest
   reports `alloc_per_frame`. New per-frame code gets a case there.
 - **The PC's hot paths reuse buffers.** Per frame, packet or input event: the transport
-  keeps its buffers for the connection; a frame's bytes move from the router to the
-  writer without a further copy (the router's copy for each session but the last stays
-  until #386, section 2); the outbox frees dropped frames after letting go of its lock
-  (`unlock`); the frame gate is atomics only; `std::mem::take` and put back instead of a
-  new collection; a control loop pass runs only for events that can change state; the
-  headset's input goes from its reader to the `input` thread past the control loop,
-  through a snapshot read in place, with no memory taken on the way.
+  keeps its buffers for the connection; an encoded frame lies in a buffer of its
+  encoder's pool (`frame_pool.rs`), which every session's writer sends from (section 2),
+  and a slice of sound the same way in a pool of the sound's sender (`SoundTx`); the
+  outbox frees dropped frames after letting go of its lock (`unlock`); the frame gate is
+  atomics only; `std::mem::take` and put back instead of a new collection; a
+  control loop pass runs only for events that can change state; the headset's input goes
+  from its reader to the `input` thread past the control loop, through a snapshot read in
+  place, with no memory taken on the way.
   `crates/prostir/src/outbox/frame_allocations.rs` counts what a video frame and a
   slice of sound allocate from the router to the socket, for one session and for two,
-  and fails when a number goes over its limit. The limits are today's numbers, each
-  with the issue that removes the copy; a change that lowers a number lowers its limit,
-  and new per-frame code on that path gets its case there.
+  and fails when there is any, or when a session more copies anything.
+  `crates/prostir/src/encoder/tests/frame_allocations.rs` counts the encoder's side, on
+  GStreamer's thread, with a real encoder; there a few in hundreds of frames are let be,
+  as the pool may take a buffer for a frame of a size not seen before. New per-frame
+  code on that path gets its case there.
 - **Zero copy where it matters.** Frames stay on the GPU from the desktop to the encoder
   (`encoder::choice` ranks encoders by whether they take the frames as they are;
   `Memory::DmaBuf`, `D3D11`). On the headset MediaCodec decodes into the compositor's

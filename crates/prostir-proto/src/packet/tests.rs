@@ -519,3 +519,64 @@ fn bodies_handed_back_are_filled_again() {
     while !out.send_next(&mut Capture::default(), FRAGMENT).unwrap() {}
     assert_eq!(out.into_message().into_body(), slice);
 }
+
+/// A frame whose bytes are shared goes out in the packets of the same frame with bytes
+/// of its own, whatever the packets' size; sending it to two copies nothing (each
+/// packet's body is a piece of the one memory), and that memory can be filled again
+/// only once every message let go of it.
+#[test]
+fn a_shared_frame_is_the_same_message() {
+    let data: Vec<u8> = (0..70_000u32).map(|n| (n % 251) as u8).collect();
+    let mut bytes = FrameBytes::from(data.clone());
+    let owned = HostMsg::Frame {
+        id: crate::state::DisplayId(4),
+        generation: crate::state::Gen(2),
+        seq: 9,
+        keyframe: true,
+        pts_us: 77,
+        data,
+    };
+    let owned = owned.encode().unwrap();
+    let shared = || {
+        HostMsg::encode_frame(
+            crate::state::DisplayId(4),
+            crate::state::Gen(2),
+            9,
+            true,
+            77,
+            FrameBytes::clone(&bytes),
+        )
+        .unwrap()
+    };
+    let (one, two) = (shared(), shared());
+    assert_eq!(one, owned);
+    assert_eq!(one.len(), owned.len());
+    let (from, to) = (bytes.as_ptr() as usize, bytes.as_ptr_range().end as usize);
+    for msg in [&one, &two] {
+        let [_, body] = msg.range(MAX_HEAD, 1000);
+        assert!((from..to).contains(&(body.as_ptr() as usize)));
+    }
+    for fragment in [MAX_HEAD, 1200, FRAGMENT, MAX_BODY] {
+        assert_eq!(
+            packets(5, one.clone(), fragment),
+            packets(5, owned.clone(), fragment)
+        );
+    }
+    assert!(bytes.refill().is_none(), "two messages hold them");
+    drop(one);
+    assert!(bytes.refill().is_none(), "one message holds them");
+    assert!(two.into_body().is_empty(), "not the message's to give");
+    assert!(bytes.refill().is_some(), "nobody else holds them");
+}
+
+/// The same for a slice of sound.
+#[test]
+fn a_shared_slice_of_sound_is_the_same_message() {
+    let pcm = vec![7u8; 1920];
+    let bytes = FrameBytes::from(pcm.clone());
+    let (seq, at) = (3, 1440);
+    let shared = HostMsg::encode_audio(seq, at, FrameBytes::clone(&bytes)).unwrap();
+    assert_eq!(shared, HostMsg::Audio { seq, at, pcm }.encode().unwrap());
+    let [_, body] = shared.range(MAX_HEAD, 100);
+    assert!(bytes.as_ptr_range().contains(&body.as_ptr()));
+}

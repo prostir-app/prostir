@@ -22,6 +22,7 @@ use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 use log::{debug, error, info, warn};
 use prostir_proto::Codec;
+use prostir_proto::packet::FrameBytes;
 
 mod bus;
 mod choice;
@@ -36,6 +37,7 @@ pub use gpu::GpuDevices;
 pub use probe::file_identity;
 pub use probe::{Next, catalog, probe_timeout, settle, start_probing};
 
+use crate::frame_pool::FramePool;
 use crate::i18n::t;
 use crate::platform::AdapterId;
 
@@ -308,7 +310,8 @@ pub enum EncoderEvent {
     Frame {
         pts_us: u64,
         keyframe: bool,
-        data: Vec<u8>,
+        /// Its bytes, which every session sends from the same memory.
+        data: FrameBytes,
         /// How it went through the encoder (`None` when it could not be paired with
         /// its way in).
         timing: Option<FrameTiming>,
@@ -925,6 +928,9 @@ impl Encoder {
             let fake = cfg.backend == Backend::Fake;
             #[cfg(feature = "fake-desktop")]
             let broke = AtomicBool::new(false);
+            // The memory of this encoder's frames. A frame a session still holds as the
+            // encoder goes (it starts over, or its monitor is gone) outlives the pool.
+            let mut pool = FramePool::default();
             sink.set_callbacks(
                 gst_app::AppSinkCallbacks::builder()
                     .new_sample(move |sink| {
@@ -956,14 +962,16 @@ impl Encoder {
                             }
                         }
                         let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
-                        let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
                         let keyframe = !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT);
                         let pts_us = buffer.pts().map_or(0, gst::ClockTime::useconds);
                         let timing = probe.lock().unwrap().left(&node);
+                        let data = pool
+                            .fill(buffer.size(), Instant::now(), |to| copy_out(buffer, to))
+                            .map_err(|_| gst::FlowError::Error)?;
                         if on_event(EncoderEvent::Frame {
                             pts_us,
                             keyframe,
-                            data: map.as_slice().to_vec(),
+                            data,
                             timing,
                         }) {
                             request_keyframe(sink, &pause);
@@ -1565,6 +1573,16 @@ impl Drop for Encoder {
     }
 }
 
+/// The bytes of an encoded frame, put at the end of `to`: piece by piece, since VA-API's
+/// H.264 and H.265 come from the parser in two pieces of memory, and mapping such a
+/// buffer whole makes GStreamer join them in new memory first.
+fn copy_out(buffer: &gst::BufferRef, to: &mut Vec<u8>) -> Result<(), gst::glib::BoolError> {
+    for piece in buffer.iter_memories() {
+        to.extend_from_slice(&piece.map_readable()?);
+    }
+    Ok(())
+}
+
 /// Time each frame spends in conversion + encoding, and gaps between captured frames.
 #[derive(Default)]
 struct Probe {
@@ -1779,6 +1797,8 @@ mod pause {
 mod tests {
     use gstreamer as gst;
     use gstreamer::prelude::*;
+
+    mod frame_allocations;
 
     /// A source that fails as the encoder starts (a file that is not there here;
     /// KWin's node gone on KDE): the start says so at once as the source's failure,

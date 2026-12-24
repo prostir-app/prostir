@@ -56,7 +56,7 @@ fn frame(router: &Router, id: ScreenId, keyframe: bool) -> bool {
         EncoderEvent::Frame {
             pts_us: 0,
             keyframe,
-            data: vec![0],
+            data: vec![0].into(),
             timing: None,
         },
     )
@@ -69,7 +69,7 @@ fn timed(router: &Router, id: ScreenId, keyframe: bool, repeat: bool) {
         EncoderEvent::Frame {
             pts_us: 0,
             keyframe,
-            data: vec![0],
+            data: vec![0].into(),
             timing: Some(FrameTiming {
                 encode_us: 1000,
                 repeat,
@@ -489,7 +489,7 @@ fn a_headset_taken_off_gets_nothing_and_a_fresh_picture_after() {
     assert!(router.wear(2, false).is_empty());
     let _ = (sent(&on), sent(&off));
     frame(&router, s, true);
-    router.send_audio(vec![1, 2, 3, 4]);
+    router.send_audio(&[1, 2, 3, 4]);
     assert_eq!(sent(&on).len(), 2, "a frame and sound");
     assert!(sent(&off).is_empty());
     assert_eq!(router.wear(2, true), [s], "a fresh picture");
@@ -736,7 +736,7 @@ fn sized(router: &Router, id: ScreenId, keyframe: bool, repeat: bool, bytes: usi
         EncoderEvent::Frame {
             pts_us: 0,
             keyframe,
-            data: vec![0; bytes],
+            data: vec![0; bytes].into(),
             timing: Some(FrameTiming {
                 encode_us: 1000,
                 repeat,
@@ -1003,23 +1003,23 @@ fn silence_stops_after_200_ms_and_sound_comes_at_once() {
     let mut sound = vec![0u8; 1920];
     sound[1919] = 1;
     for _ in 0..5 {
-        router.send_audio(sound.clone());
+        router.send_audio(&sound);
     }
     assert_eq!(audio(&outbox), 5);
     // The outbox keeps 8 slices at most: read as they come.
     let mut got = 0;
     for _ in 0..50 {
-        router.send_audio(silence.clone());
+        router.send_audio(&silence);
         got += audio(&outbox);
     }
     assert_eq!(got, 20, "200 ms of silence, then nothing");
-    router.send_audio(sound.clone());
+    router.send_audio(&sound);
     assert_eq!(
         audio(&outbox),
         3,
         "sound again at once, after 20 ms of silence"
     );
-    router.send_audio(silence);
+    router.send_audio(&silence);
     assert_eq!(audio(&outbox), 1, "silence after sound goes on for a while");
 }
 
@@ -1042,19 +1042,19 @@ fn sound_slices_say_their_number_and_time() {
     };
     let mut sound = vec![0u8; 1920];
     sound[0] = 1;
-    router.send_audio(sound.clone());
+    router.send_audio(&sound);
     assert_eq!(audio(&first), [(0, 0, 1920)]);
     // A second headset comes: its clock starts there.
     let second = attach(&router, 2, headset());
-    router.send_audio(sound.clone());
+    router.send_audio(&sound);
     assert_eq!(audio(&first), [(1, 480, 1920)]);
     assert_eq!(audio(&second), [(0, 0, 1920)]);
     // 30 slices of silence: 20 go, 10 are held back.
     for _ in 0..30 {
-        router.send_audio(vec![0; 1920]);
+        router.send_audio(&[0; 1920]);
         let _ = (sent(&first), sent(&second));
     }
-    router.send_audio(sound.clone());
+    router.send_audio(&sound);
     // Two of the held slices prime the player, at their own places, then the sound.
     assert_eq!(
         audio(&first),
@@ -1073,21 +1073,21 @@ fn sound_slices_say_their_number_and_time() {
         ]
     );
     // 150 ms at once, and a half sample: two pieces of whole samples.
-    router.send_audio(vec![1u8; 14_400 * 2 + 3]);
+    router.send_audio(&[1u8; 14_400 * 2 + 3]);
     assert_eq!(
         audio(&first),
         [(25, 33 * 480, MAX_SOUND_PIECE), (26, 33 * 480 + 4800, 9600)]
     );
     // Half a sample alone is nothing.
-    router.send_audio(vec![1, 2, 3]);
+    router.send_audio(&[1, 2, 3]);
     assert!(audio(&first).is_empty());
     // One slice held back: one slice primes, at its place, never a time twice.
     let at = 33 * 480 + 4800 + 2400;
     for _ in 0..21 {
-        router.send_audio(vec![0; 1920]);
+        router.send_audio(&[0; 1920]);
         let _ = (sent(&first), sent(&second));
     }
-    router.send_audio(sound);
+    router.send_audio(&sound);
     assert_eq!(
         audio(&first),
         [(47, at + 20 * 480, 1920), (48, at + 21 * 480, 1920)]
@@ -1566,7 +1566,7 @@ fn frame_of(keyframe: bool) -> EncoderEvent {
     EncoderEvent::Frame {
         pts_us: 0,
         keyframe,
-        data: vec![0],
+        data: vec![0].into(),
         timing: None,
     }
 }
@@ -1823,28 +1823,28 @@ fn new_tables_while_frames_go_lose_and_repeat_nothing() {
     );
 }
 
-/// A frame goes whole to the last headset that takes it, not to the last that may:
-/// with the later headset waiting for a keyframe, the one before gets the frame as it
-/// is, and no copy of it is made.
+/// A frame is copied for no headset, whichever of them take it: with one that waits for
+/// a keyframe, the others get the frame, and no copy of it is made.
 #[test]
-fn the_last_headset_that_takes_a_frame_gets_it_whole() {
+fn a_frame_is_copied_for_no_headset() {
     const BYTES: usize = 64 * 1024;
     let router = Router::new();
     let s = id(5);
     let takes = attach(&router, 41, headset());
     let waits = attach(&router, 42, headset());
-    for session in [41, 42] {
+    let takes_too = attach(&router, 43, headset());
+    for session in [41, 42, 43] {
         router.list(session, &BTreeSet::from([s]));
     }
     let tx = router.add_stream(s, Codec::H264, "test".into());
     keyframe(&router, s);
-    let _ = (sent(&takes), sent(&waits));
-    // Session 42, last in the table, waits for a keyframe; 41 takes the next frame.
+    let _ = (sent(&takes), sent(&waits), sent(&takes_too));
+    // Session 42 waits for a keyframe; 41 and 43 take the next frame.
     router.lose_frames(42, s);
     let frame = EncoderEvent::Frame {
         pts_us: 0,
         keyframe: false,
-        data: vec![0; BYTES],
+        data: vec![0; BYTES].into(),
         timing: None,
     };
     let before = crate::alloc_count::Tally::now();
@@ -1855,6 +1855,7 @@ fn the_last_headset_that_takes_a_frame_gets_it_whole() {
         "a copy of the frame was made: {made:?}"
     );
     assert_eq!(frames(&sent(&takes)).len(), 1);
+    assert_eq!(frames(&sent(&takes_too)).len(), 1);
     assert!(frames(&sent(&waits)).is_empty());
 }
 

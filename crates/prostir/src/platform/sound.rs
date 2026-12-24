@@ -168,8 +168,9 @@ impl fmt::Display for SoundStatus {
 /// The PC's sound going to the headset while this exists (`Os::AudioOut`). Dropped,
 /// the sound is the PC's again.
 pub trait SoundToHeadset: Sized {
-    /// `on_sound` gets each slice of PC sound (raw PCM) as it is captured.
-    fn start(on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Result<Self>;
+    /// `on_sound` is lent each slice of PC sound (raw PCM) as it is captured, where the
+    /// capture has it: a slice takes no new memory.
+    fn start(on_sound: impl Fn(&[u8]) + Send + Sync + 'static) -> Result<Self>;
 
     /// Whether the sound still reaches the headset. Looked at now and then: when the
     /// sound system goes away nothing else tells (see `worker/sound.rs`).

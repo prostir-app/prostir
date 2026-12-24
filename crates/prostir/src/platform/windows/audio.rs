@@ -13,7 +13,7 @@ use crate::platform::sound::{DeviceVolume, HeadsetMic, OutputDevice, Route, Soun
 pub struct AudioOut;
 
 impl SoundToHeadset for AudioOut {
-    fn start(_on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Result<Self> {
+    fn start(_on_sound: impl Fn(&[u8]) + Send + Sync + 'static) -> Result<Self> {
         bail!("{}", t("pc-windows-no-sound-to-the-headset-yet"))
     }
 

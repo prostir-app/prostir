@@ -447,7 +447,7 @@ fn a_monitor_that_cannot_be_made_again_ends_its_stream() {
         EncoderEvent::Frame {
             pts_us: 0,
             keyframe: true,
-            data: vec![0],
+            data: vec![0].into(),
             timing: None,
         },
     );

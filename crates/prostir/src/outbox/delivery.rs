@@ -12,10 +12,12 @@
 //! off or too small for a stream has nothing of its frames to change).
 
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use log::{debug, info};
+use prostir_proto::packet::{Encoded, FrameBytes};
 use prostir_proto::state::{DisplayId, Gen};
 use prostir_proto::stats::Histogram;
 use prostir_proto::{Codec, HostMsg};
@@ -178,10 +180,10 @@ pub enum Delivered {
 }
 
 /// A slice of sound whose first sample is `at` in the session of `d`, numbered.
-fn numbered(d: &mut Deliveries, at: u64, pcm: Vec<u8>) -> HostMsg {
+fn numbered(d: &mut Deliveries, at: u64, pcm: &FrameBytes) -> io::Result<Encoded> {
     let seq = d.audio_seq;
     d.audio_seq = seq.wrapping_add(1);
-    HostMsg::Audio { seq, at, pcm }
+    HostMsg::encode_audio(seq, at, FrameBytes::clone(pcm))
 }
 
 impl Outbox {
@@ -193,15 +195,9 @@ impl Outbox {
 
     /// Frame `f` to this session's headset, as `taking` says it takes it: numbered and
     /// queued in one step, after its start if the headset does not have the stream yet
-    /// (in a new generation). Its bytes are `data`'s: taken if this is the `last`
-    /// headset to get the frame, else a copy.
-    pub fn deliver_frame(
-        &self,
-        f: &FrameOut<'_>,
-        taking: Taking,
-        data: &mut Option<Vec<u8>>,
-        last: bool,
-    ) -> Delivered {
+    /// (in a new generation). It holds `data` until it is sent or dropped, copying
+    /// nothing.
+    pub fn deliver_frame(&self, f: &FrameOut<'_>, taking: Taking, data: &FrameBytes) -> Delivered {
         let mut s = self.lock();
         let (start, takes) = {
             if s.deliveries.cut {
@@ -276,23 +272,9 @@ impl Outbox {
             return Delivered::Waits { began };
         }
         let (generation, seq) = (d.generation, d.seq);
-        let bytes = if last { data.take() } else { data.clone() };
-        // Given whole to another already: never so, as the caller asks the last taker
-        // first (see `StreamSlot::fan_out`). Dropped as a late one would be, were it.
-        let Some(bytes) = bytes else {
-            d.need_keyframe = true;
-            let began = !std::mem::replace(&mut d.waits_told, true);
-            unlock(s);
-            return Delivered::Waits { began };
-        };
-        let msg = HostMsg::Frame {
-            id: f.id,
-            generation,
-            seq,
-            pts_us: f.pts_us,
-            keyframe: f.keyframe,
-            data: bytes,
-        };
+        // One more reference to the bytes the other headsets get.
+        let data = FrameBytes::clone(data);
+        let msg = HostMsg::encode_frame(f.id, generation, seq, f.keyframe, f.pts_us, data);
         let queued = self.video_locked(&mut s, f.id, f.keyframe, msg);
         let Some(d) = s.deliveries.streams.get_mut(&f.id) else {
             unlock(s);
@@ -317,23 +299,6 @@ impl Outbox {
         };
         unlock(s);
         delivered
-    }
-
-    /// Whether frame `f` would be queued here now (see [`Outbox::deliver_frame`], to a
-    /// headset that is worn and listed it): nothing changes. One whose stream starts
-    /// anew with it (another encoder) is said to take it.
-    pub fn would_take(&self, f: &FrameOut<'_>) -> bool {
-        let s = self.lock();
-        let ds = &s.deliveries;
-        let takes = !ds.cut
-            && ds.streams.get(&f.id).is_none_or(|d| {
-                d.epoch != f.epoch
-                    || (!d.too_big
-                        && (d.announced || f.size.is_some())
-                        && (f.keyframe || !d.need_keyframe))
-            });
-        unlock(s);
-        takes
     }
 
     /// Stream `id` ends for this headset: told so if it has it (`StreamEnd` of the
@@ -373,21 +338,29 @@ impl Outbox {
     }
 
     /// A slice of the PC's sound whose first sample is `at` on the PC's sound clock
-    /// (`samples` long), after `primed` slices of silence that stand for those held
-    /// back right before it, as far back as this headset got sound: they fill its
-    /// player. Each is numbered before it goes into the queue, so one the queue drops
-    /// leaves a gap in the numbers, and its `at` counts from when the headset came.
-    pub fn deliver_audio(&self, at: u64, samples: u64, primed: u32, pcm: Vec<u8>) {
+    /// (`samples` long), after as many slices of silence as `primed` says (and which
+    /// silence), that stand for those held back right before it, as far back as this
+    /// headset got sound: they fill its player. Each is numbered before it goes into the
+    /// queue, so one the queue drops leaves a gap in the numbers, and its `at` counts from
+    /// when the headset came.
+    pub fn deliver_audio(
+        &self,
+        at: u64,
+        samples: u64,
+        primed: Option<(u32, &FrameBytes)>,
+        pcm: &FrameBytes,
+    ) {
         let mut s = self.lock();
         if s.deliveries.cut {
             return;
         }
         let since = at.saturating_sub(s.deliveries.audio_from);
-        for i in (1..=u64::from(primed)).rev() {
-            if let Some(back) = since.checked_sub(i * samples) {
-                let silence = vec![0; pcm.len()];
-                let msg = numbered(&mut s.deliveries, back, silence);
-                self.audio_locked(&mut s, msg);
+        if let Some((slices, silence)) = primed {
+            for i in (1..=u64::from(slices)).rev() {
+                if let Some(back) = since.checked_sub(i * samples) {
+                    let msg = numbered(&mut s.deliveries, back, silence);
+                    self.audio_locked(&mut s, msg);
+                }
             }
         }
         let msg = numbered(&mut s.deliveries, since, pcm);

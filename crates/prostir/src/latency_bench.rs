@@ -191,7 +191,7 @@ fn encoders_hand_frames_to_the_router() {
                         let event = EncoderEvent::Frame {
                             pts_us: n * 1_000_000 / u64::from(FPS),
                             keyframe,
-                            data,
+                            data: data.into(),
                             timing: None,
                         };
                         let t = Instant::now();

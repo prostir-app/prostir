@@ -32,7 +32,7 @@ pub struct AudioOut {
 impl SoundToHeadset for AudioOut {
     /// Silence to the headset; with `PROSTIR_FAKE_NO_SOUND=1` the sound device
     /// cannot be made.
-    fn start(on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Result<Self> {
+    fn start(on_sound: impl Fn(&[u8]) + Send + Sync + 'static) -> Result<Self> {
         if std::env::var_os("PROSTIR_FAKE_NO_SOUND").is_some_and(|v| v == "1") {
             anyhow::bail!("the fake desktop makes no sound device (PROSTIR_FAKE_NO_SOUND)");
         }
@@ -44,12 +44,12 @@ impl SoundToHeadset for AudioOut {
             .name("fake-sound".into())
             .spawn(move || {
                 let mut next = Instant::now();
+                let mut pcm = vec![0; SLICE_BYTES];
                 while !stopped.load(Ordering::Relaxed) {
-                    let mut pcm = vec![0; SLICE_BYTES];
                     if stamped {
                         pcm[..8].copy_from_slice(&monotonic_ns().to_le_bytes());
                     }
-                    on_sound(pcm);
+                    on_sound(&pcm);
                     next += Duration::from_millis(10);
                     std::thread::sleep(next.saturating_duration_since(Instant::now()));
                 }
