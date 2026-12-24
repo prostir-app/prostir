@@ -14,7 +14,8 @@ use gstreamer::prelude::*;
 use prostir_proto::Codec;
 
 use super::super::{
-    Backend, Encoder, EncoderConfig, GpuDevices, Input, cuda_turns_over, pipeline_description,
+    Backend, Encoder, EncoderConfig, GpuDevices, Input, SourceSpec, cuda_turns_over,
+    pipeline_description,
 };
 
 const PINNED: &str = include_str!("descriptions.txt");
@@ -23,7 +24,9 @@ const PINNED: &str = include_str!("descriptions.txt");
 /// describes alike.
 fn inputs() -> Vec<(&'static str, Input)> {
     let fake = Input {
-        source: "prostirfakescreen screen=Prostir-1".into(),
+        source: SourceSpec::FakeScreen {
+            name: "Prostir-1".into(),
+        },
         label: "Prostir-1".into(),
         frame_rate: None,
         live: false,
@@ -136,7 +139,7 @@ fn a_started_encoder_runs_the_pipeline_described() {
         return;
     }
     let input = Input {
-        source: "appsrc name=src is-live=true format=time do-timestamp=true".into(),
+        source: SourceSpec::Pushed { max_waiting: 1 },
         label: "node 42".into(),
         frame_rate: Some(gst::Fraction::new(60, 1)),
         live: true,

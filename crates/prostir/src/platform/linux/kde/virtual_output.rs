@@ -867,7 +867,7 @@ mod tests {
         let input = input_for(42, 60_000);
         let pipeline = gstreamer::parse::launch(&format!(
             "{} ! queue ! video/x-raw,format=I420 ! fakesink",
-            input.source
+            input.source.elements().unwrap()
         ))
         .unwrap()
         .downcast::<gstreamer::Bin>()
@@ -1236,7 +1236,7 @@ mod tests {
             ),
             false,
         );
-        let after = run(&input_for(node, 60_000).source, true);
+        let after = run(&input_for(node, 60_000).source.elements().unwrap(), true);
         provider.set_state(gstreamer::State::Null).unwrap();
         report("pipewiresrc", &before);
         report("feed", &after);

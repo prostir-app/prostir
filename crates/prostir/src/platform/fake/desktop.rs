@@ -66,7 +66,7 @@ use anyhow::{Context, Result};
 use log::{info, warn};
 
 use super::screen::{self, Picture, Screen};
-use crate::encoder::{Encoder, Input};
+use crate::encoder::{Encoder, Input, SourceSpec};
 use crate::platform::{
     AddModel, Cursor, CursorEvent, CursorImage, CursorSink, CursorSource, DeskPlan, Desktop,
     DesktopCaps, FrameSource, Geometry, GpuDevices, Injects, Memory, OpenInput, Origin, Output,
@@ -651,7 +651,9 @@ impl Output for FakeOutput {
     fn source(&self) -> FrameSource {
         FrameSource {
             input: Input {
-                source: format!("{} screen={}", screen::ELEMENT, self.name),
+                source: SourceSpec::FakeScreen {
+                    name: self.name.clone(),
+                },
                 label: self.name.clone(),
                 frame_rate: None,
                 live: false,

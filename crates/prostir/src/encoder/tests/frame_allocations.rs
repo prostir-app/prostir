@@ -21,7 +21,7 @@ use prostir_proto::Codec;
 use prostir_proto::link::{Class, LinkInfo, RecordSender};
 use prostir_proto::packet::lane;
 
-use super::super::{Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input};
+use super::super::{Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input, SourceSpec};
 use crate::alloc_count::Tally;
 use crate::frame_pool::BUFFERS;
 use crate::outbox::Lanes;
@@ -72,9 +72,11 @@ fn encoder(on_event: impl Fn(EncoderEvent) -> bool + Send + Sync + 'static) -> O
         return None;
     }
     let input = Input {
-        source: "appsrc name=src is-live=true format=time do-timestamp=true max-buffers=2 \
-                 caps=video/x-raw,format=I420,width=320,height=240,framerate=60/1"
-            .into(),
+        source: SourceSpec::Elements(
+            "appsrc name=src is-live=true format=time do-timestamp=true max-buffers=2 \
+             caps=video/x-raw,format=I420,width=320,height=240,framerate=60/1"
+                .into(),
+        ),
         label: "test".into(),
         frame_rate: None,
         live: true,

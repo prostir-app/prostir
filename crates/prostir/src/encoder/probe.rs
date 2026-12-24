@@ -31,7 +31,7 @@ use log::{error, info, warn};
 use prostir_proto::Codec;
 
 use super::choice::{Backend, CodecCaps, EncoderCaps, Kind, Ranked, Wanted, rank};
-use super::{EncoderConfig, Input, NotOpened, encoding};
+use super::{EncoderConfig, NotOpened, encoding};
 use crate::platform::{AdapterId, Memory};
 use crate::screen::ScreenId;
 
@@ -695,14 +695,9 @@ fn probe_one(backend: Backend, codec: Codec) -> Probed {
 
 fn run_probe(backend: Backend, codec: Codec) -> Result<()> {
     let (w, h) = PROBE_SIZE;
-    let input = Input {
-        source: format!(
-            "videotestsrc num-buffers=3 ! video/x-raw,width={w},height={h},framerate=60/1"
-        ),
-        label: format!("probe {}", backend.name()),
-        frame_rate: None,
-        live: false,
-    };
+    let source =
+        format!("videotestsrc num-buffers=3 ! video/x-raw,width={w},height={h},framerate=60/1");
+    let label = format!("probe {}", backend.name());
     let cfg = EncoderConfig {
         codec,
         bitrate_kbps: 2000,
@@ -715,7 +710,7 @@ fn run_probe(backend: Backend, codec: Codec) -> Result<()> {
     // taken.
     let description = format!(
         "{} ! fakesink name=sink sync=false",
-        encoding(&input, &cfg)?
+        encoding(&source, &label, &cfg)?
     );
     let pipeline = gst::parse::launch(&description)?
         .downcast::<gst::Pipeline>()

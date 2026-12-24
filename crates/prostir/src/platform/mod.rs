@@ -31,9 +31,9 @@
 //! - `connect`: the desktop, as a [`Desktop`] with its [`Output`]s, [`Windows`] and
 //!   [`Pointer`]: making and removing virtual monitors, showing the PC's own displays,
 //!   placing them, the primary output, and the frame source for the encoder
-//!   ([`FrameSource`]: GStreamer source elements, or an `appsrc` named `src` that
-//!   [`Output::attach`] feeds). How the contract says what Windows does differently is
-//!   in `contract.rs`.
+//!   ([`FrameSource`], whose `encoder::SourceSpec` says where the frames come from: pushed
+//!   by a capture that [`Output::attach`] starts). How the contract says what
+//!   Windows does differently is in `contract.rs`.
 //! - `notifications::watch`: the PC's desktop notifications, as text.
 //! - `autostart`: `available`, `enabled`, `set` (starting with the session), `first_start`
 //!   (on by default), `refresh`,
