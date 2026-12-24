@@ -45,6 +45,7 @@ pub use source::SourceSpec;
 use crate::locks::lock;
 use crate::platform::AdapterId;
 use gst_backend::{Shared, SourceGate, request_keyframe};
+use link::Link;
 
 impl Backend {
     /// The GStreamer elements it encodes `codec` with; none for a codec it cannot
@@ -390,7 +391,9 @@ pub struct Encoder {
     pipeline: gst::Pipeline,
     sink: gst_app::AppSink,
     stop: Arc<AtomicBool>,
-    paused: Arc<Pause>,
+    /// What it shares with its pipeline: its pause and gate, its tuning, whether it
+    /// encoded, and whom it tells of its frames.
+    link: Arc<Link>,
     /// The source sends nothing after a pause until the screen changes (a source
     /// inside the pipeline, as `pipewiresrc` was for KWin's streams): it is started
     /// over on resuming. A capture pushing its own frames (`appsrc`) hears of the
@@ -404,10 +407,6 @@ pub struct Encoder {
     gate: Arc<SourceGate>,
     kind: Kind,
     codec: Codec,
-    /// It has encoded a frame since it last started.
-    encoded: Arc<AtomicBool>,
-    /// It was resumed after a pause.
-    resumed: Arc<AtomicBool>,
     /// What to say of the encoder this output got, when it is not the best for it.
     note: Option<String>,
     /// Its frames go through the CPU on their way to it.
@@ -415,8 +414,6 @@ pub struct Encoder {
     /// The graphics devices it took, let go after the pipeline stopped (the fields
     /// drop after `Drop::drop` and in this order).
     devices: gpu::Lease,
-    /// How it is tuned for the size of its picture.
-    tuning: Arc<Tuner>,
     /// A fake hardware encoder that opened, counted until dropped.
     #[cfg(feature = "fake-desktop")]
     fake_open: bool,
@@ -862,12 +859,11 @@ impl Encoder {
         gpu: &GpuDevices,
         on_event: impl Fn(EncoderEvent) -> bool + Send + Sync + 'static,
     ) -> Result<Self> {
-        let built = Self::build(input, cfg, gpu)?;
-        let on_event = Arc::new(on_event);
-        let shared = Shared::new(cfg);
+        let shared = Shared::new(Link::new(&input.label, cfg, on_event));
+        let built = Self::build(input, cfg, gpu, &shared.link)?;
         Self::attach_probes(&built, &shared);
-        Self::attach_sink(&built, &shared, &on_event);
-        let bus_thread = Self::watch_bus(&built, &shared, &on_event)?;
+        Self::attach_sink(&built, &shared);
+        let bus_thread = Self::watch_bus(&built, &shared)?;
 
         let restart_on_resume = built.pipeline.by_name("src").is_none();
         // Built first, so a failed start below stops the bus thread and the pipeline
@@ -878,19 +874,16 @@ impl Encoder {
             pipeline: built.pipeline,
             sink: built.sink,
             stop: shared.stop,
-            paused: built.paused,
+            link: shared.link,
             restart_on_resume,
             takes_dmabuf: cfg.backend.takes_dmabuf(),
             bus_thread: Some(bus_thread),
             gate: shared.gate,
             kind: (built.backend, adapter),
             codec: cfg.codec,
-            encoded: shared.encoded,
-            resumed: shared.resumed,
             note: None,
             copies: false,
             devices: built.devices,
-            tuning: shared.tuning,
             #[cfg(feature = "fake-desktop")]
             fake_open,
         };
@@ -910,12 +903,12 @@ impl Encoder {
 
     /// Whether it has encoded a frame (so it opened).
     pub fn opened(&self) -> bool {
-        self.encoded.load(Ordering::Relaxed)
+        self.link.encoded()
     }
 
     /// Whether it is paused now (the headset is off).
     pub fn is_paused(&self) -> bool {
-        self.paused.is_on()
+        self.link.pause().is_on()
     }
 
     /// What to say of the encoder this output got (see [`note`]).
@@ -961,7 +954,7 @@ impl Encoder {
         expect(dead_code, reason = "the fake desktop pushes no frames")
     )]
     pub fn paused(&self) -> Arc<Pause> {
-        self.paused.clone()
+        Arc::clone(self.link.pause())
     }
 
     /// The gate its frames go through (see `gate.rs`).
@@ -970,7 +963,7 @@ impl Encoder {
         expect(dead_code, reason = "the captures have it from the pause")
     )]
     pub fn gate(&self) -> &Arc<Gate> {
-        self.paused.gate()
+        self.link.pause().gate()
     }
 
     /// Changes the target bitrate while running: `kbps`, and `large_kbps` for a
@@ -981,14 +974,14 @@ impl Encoder {
             tuning.small_kbps = kbps;
             tuning.large_kbps = large_kbps;
         });
-        self.tuning.now().kbps
+        self.link.tuning().now().kbps
     }
 
     /// Its bitrate now, kbit/s, and whether a keyframe of a still picture is sharper
     /// than a big frame (VA-API's slower preset), and whether it fell back to the faster
     /// preset for dropping frames.
     pub fn tuned(&self) -> (u32, bool, bool) {
-        let tuning = self.tuning.now();
+        let tuning = self.link.tuning().now();
         (tuning.kbps, tuning.sharpens(), tuning.slowed)
     }
 
@@ -1000,7 +993,7 @@ impl Encoder {
                 gst_backend::retune(enc, to);
             }
         };
-        self.tuning.change(change, apply).1
+        self.link.tuning().change(change, apply).1
     }
 
     /// Switches the VA-API speed/quality preset on the fly (no effect on x264), as
@@ -1022,7 +1015,7 @@ impl Encoder {
         } else {
             gst::State::Playing
         };
-        if !paused && self.paused.is_on() && !self.restart_on_resume {
+        if !paused && self.link.pause().is_on() && !self.restart_on_resume {
             // Frames a capture pushed just before the pause wait in the queues: let go,
             // so the headset coming back sees no old picture before the capture's new
             // one (which the keyframe asked for below comes with).
@@ -1031,9 +1024,9 @@ impl Encoder {
                 src.send_event(gst::event::FlushStop::new(false));
             }
         }
-        self.paused.set(paused);
+        self.link.pause().set(paused);
         if !paused {
-            self.resumed.store(true, Ordering::Relaxed);
+            self.link.resumed();
         }
         if !paused && self.restart_on_resume {
             // Resumed as it was, an idle screen would send no frame at all (the picture
@@ -1041,7 +1034,7 @@ impl Encoder {
             // monitors): connected again, the source sends the current picture at once.
             let _ = self.pipeline.set_state(gst::State::Null);
             // It opens again with the first frame.
-            self.encoded.store(false, Ordering::Relaxed);
+            self.link.reopens();
         }
         let _ = self.pipeline.set_state(state);
         if !paused {
@@ -1052,16 +1045,17 @@ impl Encoder {
     /// Asks the encoder to emit an IDR frame (with parameter sets) as soon as possible:
     /// the next frame passes its gate at once.
     pub fn force_keyframe(&self) {
-        request_keyframe(&self.sink, &self.paused);
+        request_keyframe(&self.sink);
+        self.link.pause().open_gate();
     }
 
     /// A handle that asks it for a keyframe from any thread, while it runs.
     pub fn keyframer(&self) -> Keyframer {
         Keyframer {
             sink: self.sink.clone(),
-            pause: self.paused.clone(),
+            pause: Arc::clone(self.link.pause()),
             pipeline: self.pipeline.downgrade(),
-            tuning: self.tuning.clone(),
+            tuning: Arc::clone(self.link.tuning()),
         }
     }
 }
@@ -1228,7 +1222,9 @@ pub struct Keyframer {
 impl Keyframer {
     /// Asks for a keyframe: the next frame passes its gate at once.
     pub fn ask(&self) {
-        request_keyframe(&self.sink, &self.pause);
+        request_keyframe(&self.sink);
+        // Only once the encoder was asked: the frame let through is the keyframe's.
+        self.pause.open_gate();
     }
 
     /// The gate of its frames.
@@ -1414,6 +1410,7 @@ mod tests {
     mod bus_resets;
     mod descriptions;
     mod frame_allocations;
+    mod link;
     mod tuner;
 
     /// A source that fails as the encoder starts (a file that is not there here;

@@ -10,6 +10,7 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use prostir_proto::Codec;
 
+use super::super::link::Link;
 use super::super::{
     Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input, Shared, SourceSpec,
 };
@@ -138,14 +139,14 @@ fn a_bus_that_cannot_be_read_is_a_failure() {
         return;
     }
     let source = input("appsrc name=src is-live=true format=time");
-    let built = Encoder::build(&source, &cfg(), &GpuDevices::default()).unwrap();
+    let (told, on_event) = failures();
+    let shared = Shared::new(Link::new("test", &cfg(), on_event));
+    let built = Encoder::build(&source, &cfg(), &GpuDevices::default(), &shared.link).unwrap();
     let bus: gst::Bus = gst::glib::Object::builder()
         .property("enable-async", false)
         .build();
     built.pipeline.set_bus(Some(&bus));
-    let shared = Shared::new(&cfg());
-    let (told, on_event) = failures();
-    let thread = Encoder::watch_bus(&built, &shared, &Arc::new(on_event)).unwrap();
+    let thread = Encoder::watch_bus(&built, &shared).unwrap();
     let ended = ends(move || thread.join().unwrap());
     // Lets the thread go when the test fails.
     shared.stop.store(true, Ordering::Relaxed);
