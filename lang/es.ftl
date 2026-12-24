@@ -453,6 +453,11 @@ pc-displays-encoding-more = (+{ $n } más)
 # $w, $h (Number): the picture's size in pixels, $codec: the codec's name
 pc-displays-encoding-is-larger-than-the-headset-decodes = { $w }x{ $h } es mayor de lo que el visor decodifica en { $codec }
 
+## src/displays/mod.rs
+
+# $scale (Number): the scale asked for, $now (Number): the scale the monitor has, both in percent
+pc-displays-scale-not-changed = El escritorio no cambió la escala del monitor a { $scale } %. Ahora es { $now } %.
+
 ## src/displays/parts.rs
 
 # $n (Number): how many it takes

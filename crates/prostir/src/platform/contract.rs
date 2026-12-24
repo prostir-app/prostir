@@ -167,8 +167,14 @@ pub trait Desktop: Send {
     /// their new scale in the same call (so outputs never cover each other on the
     /// way), and makes its primary the primary output, where the desktop has one.
     /// Only what differs from `current` (as [`Desktop::outputs`] said a moment ago) is
-    /// sent. An error when the desktop did not take it.
-    fn place(&mut self, plan: &DeskPlan, current: &Outputs) -> Result<()>;
+    /// sent.
+    ///
+    /// Returns the monitors of [`DeskPlan::scales`] the desktop is known not to have
+    /// given their scale; the others have theirs. The places in `plan` were for the
+    /// scales asked for, so the core lays the outputs out again at once. An error when
+    /// the desktop did not take the layout and does not say what of it: the core then
+    /// finds out whether a scale was why, and whose.
+    fn place(&mut self, plan: &DeskPlan, current: &Outputs) -> Result<Vec<ScaleRefused>>;
 
     /// Checks now and then that `primary` is still the primary output, and makes it so
     /// again if the desktop moved it elsewhere.
@@ -313,9 +319,10 @@ pub trait Output: Send {
         None
     }
 
-    /// A scale given to it in the desktop's own settings is the one wanted from now
-    /// on: kept where the platform puts its own settings back (Hyprland's monitor
-    /// rules, after its config is read again).
+    /// The scale it has is the one wanted from now on, given to it in the desktop's
+    /// own settings or left to it when the desktop refused another: kept where the
+    /// platform puts its own settings back (Hyprland's monitor rules, after its config
+    /// is read again).
     fn scale_taken(&self, _percent: u16) {}
 
     /// How it is doing now.
@@ -933,6 +940,18 @@ pub struct DeskPlan {
     /// size): only where [`DesktopCaps::scales_in_place`], never a display of the PC
     /// or a window panel. Their places in `positions` are for their new size.
     pub scales: Vec<(OutputKey, u16)>,
+}
+
+/// A monitor of [`DeskPlan::scales`] that did not get its new scale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScaleRefused {
+    pub key: OutputKey,
+    /// Why, for the person: whole sentences in their language. None where the desktop
+    /// gives no reason, or one only for the log.
+    pub why: Option<String>,
+    /// The scale it has now, in percent; none where the desktop did not say (the core
+    /// then goes by the size it is listed at).
+    pub now: Option<u16>,
 }
 
 /// Every output on the desktop, by key.

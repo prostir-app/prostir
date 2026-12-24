@@ -741,13 +741,32 @@ impl Displays {
                     return DeskNews::Rescaled;
                 }
             }
-            Done::ScaleRefused { id, percent } => {
-                if let Some(Screen {
+            Done::ScaleRefused {
+                id,
+                asked,
+                percent,
+                why,
+            } => {
+                let Some(Screen {
                     kind: ScreenKind::Virtual { spec },
                     ..
                 }) = self.screens.get_mut(&id)
-                {
-                    warn!("{id}: the desktop kept it at {percent} %");
+                else {
+                    return DeskNews::None;
+                };
+                let detail = why.unwrap_or_else(|| {
+                    crate::i18n::f(
+                        "pc-displays-scale-not-changed",
+                        &[("scale", asked.into()), ("now", percent.into())],
+                    )
+                });
+                self.router.send_all(&HostMsg::Problem {
+                    error: state::ErrorCode::DESKTOP,
+                    detail: state::clip(&detail, state::MAX_DETAIL),
+                    display: Some(id.wire()),
+                });
+                // Another scale chosen since stands: the worker gives it next.
+                if spec.percent() == asked {
                     spec.scale = f64::from(percent) / 100.0;
                     return DeskNews::Rescaled;
                 }

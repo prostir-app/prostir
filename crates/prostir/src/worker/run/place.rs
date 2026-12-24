@@ -2,6 +2,7 @@
 //! where it is wanted.
 
 use super::*;
+use crate::platform::scale_of;
 
 impl Worker {
     /// Takes a scale given to a monitor in the desktop's own settings (KDE's display
@@ -393,51 +394,24 @@ impl Worker {
             },
             &geometries,
         );
-        if let Err(e) = placed {
-            if rescales.is_empty() {
-                return Err(e);
-            }
-            // Laid out again at once without the new scales: where the desktop takes
-            // that, it refused the scales (not asked again: the monitors stay at the
-            // ones they have, and nobody is told the desktop failed); where it does
-            // not, the layout failed whatever the scales, which are asked again with
-            // the next try.
-            warn!("{e:#}: laying the outputs out without the new scales");
-            for r in &rescales {
-                self.scale_refused.insert(r.id, r.to);
-            }
-            return match self.place_now() {
-                Ok(on_desk) => {
-                    for r in &rescales {
-                        warn!(
-                            "the desktop did not take {} % for {} in place: it stays at {} %",
-                            r.to, r.key, r.from
-                        );
-                        self.done(Done::ScaleRefused {
-                            id: r.id,
-                            percent: r.from,
-                        });
-                    }
-                    Ok(on_desk)
-                }
-                Err(again) => {
-                    for r in &rescales {
-                        self.scale_refused.remove(&r.id);
-                    }
-                    Err(again)
-                }
-            };
-        }
+        let refused = match placed {
+            Ok(refused) => refused,
+            Err(e) if rescales.is_empty() => return Err(e),
+            Err(e) => return self.place_apart(&e, &rescales),
+        };
+        let mut as_planned = true;
         for r in &rescales {
-            info!("{}: {} % in place (was {} %)", r.key, r.to, r.from);
-            if let Some(slot) = self.slots.get_mut(&r.id)
-                && let Made::Monitor { spec, .. } = &mut slot.made
-            {
-                spec.scale = f64::from(r.to) / 100.0;
-                // Seen at the new scale before another given on the desktop is taken.
-                slot.seen_own = false;
-                slot.scale_seen = None;
+            match refused.iter().find(|no| no.key == r.key) {
+                None => self.rescaled_in_place(r),
+                Some(no) => {
+                    self.refused_in_place(r, no.now, no.why.clone());
+                    as_planned = false;
+                }
             }
+        }
+        if !as_planned {
+            // The places were for the sizes asked for: laid out for those there are.
+            return self.place_now();
         }
         let on_desk = plan
             .iter()
@@ -453,6 +427,93 @@ impl Worker {
             .collect();
         self.applied = (row_ids, plan);
         Ok(on_desk)
+    }
+
+    /// The desktop failed (`e`) a layout with the new scales `rescales` and did not say
+    /// what of it: laid out again without them. Where it fails that too, the layout
+    /// failed whatever the scales, which are asked for again with the next try. Else
+    /// each is given alone, so one refused counts for its own monitor only.
+    fn place_apart(
+        &mut self,
+        e: &anyhow::Error,
+        rescales: &[Rescale],
+    ) -> Result<BTreeMap<OutputKey, state::DeskRect>> {
+        warn!("{e:#}: laying the outputs out without the new scales");
+        // Out of the layouts (see `rescales`) until its turn.
+        for r in rescales {
+            self.scale_refused.insert(r.id, r.to);
+        }
+        let mut placed = self.place_now();
+        if let ([only], Ok(_)) = (rescales, &placed) {
+            if self.refused_in_place(only, None, None) {
+                return placed;
+            }
+            return self.place_now();
+        }
+        for r in rescales {
+            // Not asked for: it is with the next try.
+            self.scale_refused.remove(&r.id);
+            if placed.is_ok() {
+                placed = self.place_now();
+            }
+        }
+        placed
+    }
+
+    /// Monitor `r` has its new scale.
+    fn rescaled_in_place(&mut self, r: &Rescale) {
+        info!("{}: {} % in place (was {} %)", r.key, r.to, r.from);
+        self.scale_refused.remove(&r.id);
+        self.stands_at(r.id, r.to);
+    }
+
+    /// The desktop did not give monitor `r` its new scale, for the reason `why` where it
+    /// has one for the person: the monitor stands at `now`, as the desktop says, else at
+    /// the scale its size in the desktop's list gives, else at the one it had. The
+    /// control loop hears of it, and the scale is not asked for again while it is the one
+    /// wanted. Whether it was refused: false where the monitor has it after all.
+    fn refused_in_place(&mut self, r: &Rescale, now: Option<u16>, why: Option<String>) -> bool {
+        let now = now.or_else(|| {
+            let spec = self.slots.get(&r.id)?.made.spec()?;
+            let listed = *self.desktop.outputs().get(&r.key)?;
+            scale_of((spec.width, spec.height), (listed.w, listed.h))
+        });
+        if now == Some(r.to) {
+            self.rescaled_in_place(r);
+            return false;
+        }
+        // One no monitor of Prostir's can have (`MonitorSpec::validate`) is not taken.
+        let percent = now.filter(|p| (50..=400).contains(p)).unwrap_or(r.from);
+        warn!(
+            "the desktop did not take {} % for {} in place: it has {percent} %{}",
+            r.to,
+            r.key,
+            why.as_ref().map(|w| format!(" ({w})")).unwrap_or_default()
+        );
+        self.scale_refused.insert(r.id, r.to);
+        self.stands_at(r.id, percent);
+        if let Some(output) = self.slots.get(&r.id).and_then(|s| s.output.as_ref()) {
+            output.scale_taken(percent);
+        }
+        self.done(Done::ScaleRefused {
+            id: r.id,
+            asked: r.to,
+            percent,
+            why,
+        });
+        true
+    }
+
+    /// Monitor `id` has the scale `percent` since Prostir asked for one: seen at it
+    /// before another given on the desktop is taken (see [`Worker::check_scales`]).
+    fn stands_at(&mut self, id: ScreenId, percent: u16) {
+        if let Some(slot) = self.slots.get_mut(&id)
+            && let Made::Monitor { spec, .. } = &mut slot.made
+        {
+            spec.scale = f64::from(percent) / 100.0;
+            slot.seen_own = false;
+            slot.scale_seen = None;
+        }
     }
 }
 

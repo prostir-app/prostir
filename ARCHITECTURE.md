@@ -542,7 +542,12 @@ is told in their language.
 - **A desktop that refuses.** `NotYet(Duration)`: not now, ask again, others go on.
   `InputRefused`, `InputStopped`: the person said no or stopped remote control; not
   asked again by itself. A display that does not start stays in `Displays` as `Failed`
-  in its place; a layout the desktop refused is tried again when due. An encoder that
+  in its place; a layout the desktop refused is tried again when due. A scale the
+  desktop refused in place is not asked for again while it is the one wanted:
+  `Desktop::place` returns it (`ScaleRefused`: the monitor, the reason for the person,
+  the scale it has), and a desktop that only fails the layout has each scale tried
+  alone. The control loop takes the scale there is and the headsets get one `Problem`;
+  the other monitors keep their new scales. An encoder that
   does not open moves that output alone to the next encoder. A stream too big for one
   headset fails for that headset only.
 - **Panics.** A panic ends only its own thread. Shared locks recover from poisoning;

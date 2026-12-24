@@ -458,6 +458,11 @@ pc-displays-encoding-more = (+{ $n } więcej)
 # $w, $h (Number): the picture's size in pixels, $codec: the codec's name
 pc-displays-encoding-is-larger-than-the-headset-decodes = Rozmiar { $w }x{ $h } jest większy, niż gogle dekodują w kodeku { $codec }
 
+## src/displays/mod.rs
+
+# $scale (Number): the scale asked for, $now (Number): the scale the monitor has, both in percent
+pc-displays-scale-not-changed = Pulpit nie zmienił skali monitora na { $scale }%. Teraz wynosi { $now }%.
+
 ## src/displays/parts.rs
 
 # $n (Number): how many it takes

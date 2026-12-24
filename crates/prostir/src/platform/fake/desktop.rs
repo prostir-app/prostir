@@ -10,6 +10,9 @@
 //! - `refuse-scale`: setting the next monitor's scale fails, as `kscreen-doctor` can
 //!   (made with one, or given one in place with a layout: then the whole layout
 //!   fails, as `kscreen-doctor` fails a call);
+//! - `refuse-scale Fake-2 125 Too large for it`: the next scale given to that output in
+//!   place is refused for this reason (none without the words), and it has 125 % then;
+//!   the other outputs get theirs;
 //! - `scale Fake-2 150`: the person gives the output another scale in the desktop's
 //!   display settings;
 //! - `unplug eDP-1`, `plug eDP-1`: a display of the PC goes away (the lid closed, the
@@ -55,7 +58,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -67,8 +70,8 @@ use crate::encoder::{Encoder, Input};
 use crate::platform::{
     AddModel, Cursor, CursorEvent, CursorImage, CursorSink, CursorSource, DeskPlan, Desktop,
     DesktopCaps, FrameSource, Geometry, GpuDevices, Injects, Memory, OpenInput, Origin, Output,
-    OutputHealth, OutputKey, Outputs, PhysicalDisplay, Pointer, Scales, VirtualSpec, Windows,
-    needs_scale, scale_of,
+    OutputHealth, OutputKey, Outputs, PhysicalDisplay, Pointer, ScaleRefused, Scales, VirtualSpec,
+    Windows, needs_scale, scale_of,
 };
 
 /// A display of the fake PC itself, and whether it is plugged in.
@@ -170,6 +173,20 @@ impl CursorSource for FakeCursor {
 /// The next scale the platform layer sets is not set (`refuse-scale`), as when
 /// `kscreen-doctor` fails.
 static REFUSE_SCALE: AtomicBool = AtomicBool::new(false);
+
+/// What becomes of the next scale given to an output in place (`refuse-scale NAME`).
+struct Refusal {
+    /// The scale it has then, in percent.
+    now: u16,
+    why: Option<String>,
+}
+
+/// The outputs whose next scale is refused, by name.
+static REFUSALS: Mutex<BTreeMap<String, Refusal>> = Mutex::new(BTreeMap::new());
+
+fn refusals() -> MutexGuard<'static, BTreeMap<String, Refusal>> {
+    REFUSALS.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The person stopped Prostir's use of the screen on the PC (GNOME's panel Stop):
 /// `stopped` in the commands. Over with the desktop.
@@ -442,21 +459,32 @@ impl Desktop for FakeDesktop {
             .collect()
     }
 
-    fn place(&mut self, plan: &DeskPlan, _current: &Outputs) -> Result<()> {
+    fn place(&mut self, plan: &DeskPlan, _current: &Outputs) -> Result<Vec<ScaleRefused>> {
         super::hang("place");
         // New scales first, in the same call, as `kscreen-doctor` takes them.
         if !plan.scales.is_empty() && REFUSE_SCALE.swap(false, Ordering::Relaxed) {
             anyhow::bail!("fake desktop: the scales {:?} were refused", plan.scales);
         }
+        let mut refused = Vec::new();
         for (key, percent) in &plan.scales {
             let screen = Screen::find(key.as_str())
                 .with_context(|| format!("fake desktop: no output {key}"))?;
+            let refusal = refusals().remove(key.as_str());
+            let given = refusal.as_ref().map_or(*percent, |r| r.now);
             set_scale(
                 &self.layout,
                 key.as_str(),
                 screen.size(),
-                f64::from(*percent) / 100.0,
+                f64::from(given) / 100.0,
             );
+            if let Some(Refusal { now, why }) = refusal {
+                info!("fake desktop: {percent} % refused for {key}: {why:?}");
+                refused.push(ScaleRefused {
+                    key: key.clone(),
+                    why,
+                    now: Some(now),
+                });
+            }
         }
         let mut layout = self.layout.lock().unwrap();
         for (key, x, y) in &plan.positions {
@@ -470,7 +498,7 @@ impl Desktop for FakeDesktop {
             .map(|(key, x, y)| format!("{key} {x},{y}"))
             .collect();
         info!("fake desktop: placed {}", placed.join(", "));
-        Ok(())
+        Ok(refused)
     }
 
     fn windows(&mut self) -> Option<&mut dyn Windows> {
@@ -844,6 +872,15 @@ fn command(line: &str) -> Result<()> {
     if let ["refuse-scale"] = words[..] {
         REFUSE_SCALE.store(true, Ordering::Relaxed);
         info!("fake desktop: the next scale set fails");
+        return Ok(());
+    }
+    if let ["refuse-scale", name, now, why @ ..] = &words[..] {
+        let refusal = Refusal {
+            now: now.parse()?,
+            why: (!why.is_empty()).then(|| why.join(" ")),
+        };
+        refusals().insert((*name).to_owned(), refusal);
+        info!("fake desktop: the next scale of {name} is refused, leaving {now} %");
         return Ok(());
     }
     if let ["scale", name, percent] = words[..] {

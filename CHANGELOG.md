@@ -98,7 +98,10 @@
 - A monitor's scale now changes in place on KDE Plasma and Hyprland: the monitor stays,
   its windows stay where they are and its picture goes on, instead of the monitor being
   made anew. The PC offers 100, 125, 150, 175 and 200 %; on Hyprland only the scales
-  that make whole logical pixels (2560×1440 gets 125 % or 200 %, not 150 %).
+  that make whole logical pixels (2560×1440 gets 125 % or 200 %, not 150 %). When the
+  desktop refuses a scale, the headset says so, with the desktop's reason where it gives
+  one, the monitor is shown at the scale it really has, and other monitors changed at the
+  same time keep their new scale.
 - Scale "Auto", on for every new Prostir monitor (never for the PC's own displays):
   the headset picks the smallest scale at which a pixel of the desktop takes at least
   0.85 of the headset's pixels where the monitor stands, so text stays clear without

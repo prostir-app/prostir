@@ -28,7 +28,7 @@ use crate::platform::linux::wlroots::{
 };
 use crate::platform::{
     AddModel, CursorSource, DeskPlan, Desktop, DesktopCaps, GpuDevices, Injects, OpenInput, Output,
-    OutputKey, Outputs, PhysicalDisplay, Pointer, Scales, VirtualSpec, Windows,
+    OutputKey, Outputs, PhysicalDisplay, Pointer, ScaleRefused, Scales, VirtualSpec, Windows,
 };
 use windows::HyprWindows;
 
@@ -615,7 +615,7 @@ impl Desktop for Hyprland {
 
     /// Hyprland has no primary output. New scales go in the monitor rules with the
     /// places, live.
-    fn place(&mut self, plan: &DeskPlan, _current: &Outputs) -> Result<()> {
+    fn place(&mut self, plan: &DeskPlan, _current: &Outputs) -> Result<Vec<ScaleRefused>> {
         let positions: Vec<(String, i32, i32)> = plan
             .positions
             .iter()
@@ -630,7 +630,7 @@ impl Desktop for Hyprland {
             self.rules.place(&positions, &scales),
             "Hyprland refused the layout"
         );
-        Ok(())
+        Ok(Vec::new())
     }
 
     fn windows(&mut self) -> Option<&mut dyn Windows> {
