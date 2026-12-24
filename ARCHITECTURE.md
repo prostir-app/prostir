@@ -54,9 +54,13 @@ local API.
 ### A picture
 
 1. **The desktop makes a frame.** Each virtual monitor is a real output of the desktop
-   (`platform::Desktop::make` returns a `Box<dyn Output>`). Its `FrameSource` says what
-   GStreamer source feeds it (a PipeWire node, a wlroots screencopy, the fake screen)
-   and in which memory the frames live (`Memory::System`, `DmaBuf`, `D3D11`).
+   (`platform::Desktop::make` returns a `Box<dyn Output>`). Its `FrameSource` says
+   where the encoder gets the frames, as data (`encoder::SourceSpec`), and in which
+   memory they live (`Memory::System`, `DmaBuf`, `D3D11`). On every real desktop the
+   platform captures them itself (a PipeWire stream, a wlroots screencopy) and pushes
+   them (`Pushed`); the encoder reads only the fake screen by itself. No platform writes
+   a part of a pipeline: `encoder/source.rs` alone turns the data into GStreamer's
+   text, with names quoted so that none can change the pipeline.
 2. **The gate.** Before the encoder each frame asks the stream's `encoder::gate::Gate`
    whether it may pass (`Gate::turn`). The control loop sets the level from where the
    headsets look (`priority.rs`: the monitor looked at gets every frame, the
@@ -402,8 +406,8 @@ the pixels-per-degree table only).
 - **Differences as data where one answer fits all**: `DesktopCaps` (`virtual_monitors:
   Result<AddModel, Unavailable>`, `has_primary`, `origin_is_primary`, `scales`,
   `scales_in_place`, `refresh`, `screenshot_one_output`, `injects`,
-  `cleans_up_after_crash`), `FrameSource` (`Origin`, `Memory`, `Cursor`), `OutputHealth`,
-  `OutputKey`. The headset has the same idea in `caps::Caps`, and the protocol in
+  `cleans_up_after_crash`), `FrameSource` (`SourceSpec`, `Origin`, `Memory`, `Cursor`),
+  `OutputHealth`, `OutputKey`. The headset has the same idea in `caps::Caps`, and the protocol in
   `HostCaps` and `HeadsetCaps`.
 - **One unit across the contract**: logical pixels. A desktop that works in pixels
   converts inside its own module (on Windows `windows/pixels.rs`, which also says what
