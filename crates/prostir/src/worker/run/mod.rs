@@ -386,6 +386,9 @@ pub struct Worker {
     /// Monitors whose scale the desktop did not take in place: the scale refused, not
     /// asked again while it is the one wanted (see [`place::Rescale`]).
     scale_refused: BTreeMap<ScreenId, u16>,
+    /// Monitors whose new scale was in a layout that failed: the scale, tried alone
+    /// before it counts as refused (see [`Worker::place_apart`]).
+    scale_alone: BTreeMap<ScreenId, u16>,
     panels_checked: Instant,
     physical_due: Instant,
     /// The pointer is apart from the pictures, as the desktop was last told.
@@ -472,6 +475,7 @@ impl Worker {
             rescaled: BTreeMap::new(),
             scales_taken: Vec::new(),
             scale_refused: BTreeMap::new(),
+            scale_alone: BTreeMap::new(),
             panels_checked: now,
             physical_due: now,
             cursor_apart: false,
@@ -531,12 +535,14 @@ impl Worker {
     fn take(&mut self, mut wanted: Wanted) {
         place::follow_rescaled(&mut self.rescaled, &mut wanted);
         // A scale refused is asked again once another was wanted in between.
-        self.scale_refused.retain(|id, refused| {
+        let still = |id: &ScreenId, scale: &mut u16| {
             wanted.screens.iter().any(|(i, s)| match &s.what {
-                What::Monitor { spec, .. } => i == id && spec.percent() == *refused,
+                What::Monitor { spec, .. } => i == id && spec.percent() == *scale,
                 _ => false,
             })
-        });
+        };
+        self.scale_refused.retain(still);
+        self.scale_alone.retain(still);
         let was = self.wanted.as_ref();
         if was.is_none_or(|w| w.layout != wanted.layout) {
             self.layout_due = true;
@@ -610,7 +616,8 @@ impl Worker {
 
     /// Steps towards the wanted state until there is none to take, taking newer
     /// states and jobs between steps; then the primary output, wallpapers and the
-    /// layout. Whether to go on (not asked to end).
+    /// layout, and further layouts for scales tried one by one, each a step as well.
+    /// Whether to go on (not asked to end).
     fn work(&mut self) -> bool {
         loop {
             let (newer, jobs, quit, upto) = self.shared.inbox.peek_newer();
@@ -622,23 +629,26 @@ impl Worker {
                 self.take(w);
             }
             self.jobs(jobs);
-            let Some(step) = self.next_step() else {
-                break;
-            };
-            self.step(step);
+            if let Some(step) = self.next_step() {
+                self.step(step);
+                continue;
+            }
+            // A monitor at another scale is laid out with it, in place.
+            if !self.rescales().is_empty() {
+                self.layout_due = true;
+            }
+            self.keep_primary_ours();
+            if std::mem::take(&mut self.wallpapers_due) {
+                self.begin("giving new monitors the wallpaper");
+                self.desktop.sync_wallpapers();
+                self.end();
+            }
+            self.place();
+            // The next scale only after what came meanwhile.
+            if !self.scales_left() {
+                return true;
+            }
         }
-        // A monitor at another scale is laid out with it, in place.
-        if !self.rescales().is_empty() {
-            self.layout_due = true;
-        }
-        self.keep_primary_ours();
-        if std::mem::take(&mut self.wallpapers_due) {
-            self.begin("giving new monitors the wallpaper");
-            self.desktop.sync_wallpapers();
-            self.end();
-        }
-        self.place();
-        true
     }
 
     fn begin(&self, what: impl Into<String>) {

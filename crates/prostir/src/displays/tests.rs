@@ -313,6 +313,120 @@ fn auto_takes_the_nearest_scale_the_desktop_gives() {
     assert_eq!(nearest_scale(150, &offered, |_| false), None);
 }
 
+/// Displays with no desktop, with one monitor of 640x360 at `percent`, and what a
+/// headset of theirs is sent.
+fn with_monitor(percent: u16) -> (Displays, ScreenId, Arc<crate::outbox::Outbox>) {
+    let (events, _told) = crate::events::channel();
+    let mut displays = Displays::idle(&events);
+    let id = ScreenId::saved(1);
+    let spec = MonitorSpec {
+        width: 640,
+        height: 360,
+        scale: f64::from(percent) / 100.0,
+    };
+    let screen = Screen::starting(id, 1, ScreenKind::Virtual { spec });
+    displays.screens.insert(id, screen);
+    let outbox = Arc::new(crate::outbox::Outbox::default());
+    let route = crate::router::Route {
+        tx: Arc::clone(&outbox),
+        headset: state::HeadsetCaps::default(),
+        worn: true,
+        published: std::collections::BTreeSet::new(),
+    };
+    let routes = displays.router.routes().with(1, route);
+    displays.router.set_routes(Arc::new(routes));
+    (displays, id, outbox)
+}
+
+/// A scale refused, as the worker says it, for a monitor asked to have 150 %.
+fn refused(id: ScreenId, percent: u16, why: Option<&str>) -> Done {
+    Done::ScaleRefused {
+        id,
+        asked: 150,
+        percent,
+        known: true,
+        why: why.map(str::to_owned),
+    }
+}
+
+/// What the headsets hear of a scale refused for monitor 1 for the reason `why`.
+fn for_monitor(why: &str) -> String {
+    let texts = [("number", 1.into()), ("why", why.into())];
+    crate::i18n::f("pc-displays-scale-refused", &texts)
+}
+
+/// The details of the problems in `outbox`, each about `id`.
+fn problems(outbox: &crate::outbox::Outbox, id: ScreenId) -> Vec<String> {
+    let of = |m: &HostMsg| match m {
+        HostMsg::Problem {
+            error,
+            detail,
+            display,
+        } => {
+            assert_eq!(*error, state::ErrorCode::DESKTOP);
+            assert_eq!(*display, Some(id.wire()));
+            Some(detail.clone())
+        }
+        _ => None,
+    };
+    outbox.sent().iter().filter_map(of).collect()
+}
+
+/// A scale the desktop refused: the monitor has the one the desktop says, and the person
+/// hears the desktop's reason, once.
+#[test]
+fn a_refused_scale_is_said_once_and_the_real_one_taken() {
+    let (mut displays, id, outbox) = with_monitor(150);
+    let news = displays.desk_done(refused(id, 125, Some("Too large.")), &mut || id);
+    assert!(matches!(news, DeskNews::Rescaled), "kept for next time");
+    let spec = displays.screens[&id].kind.spec().unwrap();
+    assert_eq!(spec.percent(), 125);
+    assert_eq!(problems(&outbox, id), [for_monitor("Too large.")]);
+}
+
+/// With no reason from the desktop, the text says what was asked for and what there is.
+#[test]
+fn a_refused_scale_without_a_reason_has_a_text_of_its_own() {
+    let (mut displays, id, outbox) = with_monitor(150);
+    displays.desk_done(refused(id, 100, None), &mut || id);
+    let said = problems(&outbox, id);
+    let number = ("number", 1.into());
+    let numbers = [number.clone(), ("scale", 150.into()), ("now", 100.into())];
+    let text = crate::i18n::f("pc-displays-scale-not-changed", &numbers);
+    assert_eq!(said, [text]);
+    assert!(
+        said[0].contains("150") && said[0].contains("100"),
+        "{said:?}"
+    );
+}
+
+/// Where the desktop did not say what the monitor has either, the text claims no scale.
+#[test]
+fn a_scale_not_known_is_not_claimed() {
+    let (mut displays, id, outbox) = with_monitor(150);
+    let mut done = refused(id, 100, None);
+    if let Done::ScaleRefused { known, .. } = &mut done {
+        *known = false;
+    }
+    displays.desk_done(done, &mut || id);
+    assert_eq!(displays.screens[&id].kind.spec().unwrap().percent(), 100);
+    let said = problems(&outbox, id);
+    let asked = [("number", 1.into()), ("scale", 150.into())];
+    let text = crate::i18n::f("pc-displays-scale-not-changed-now-unknown", &asked);
+    assert_eq!(said, [text]);
+    assert!(!said[0].contains("100"), "{said:?}");
+}
+
+/// Another scale chosen before the refusal came stands: the worker gives it next.
+#[test]
+fn a_scale_chosen_since_stands_when_the_one_before_is_refused() {
+    let (mut displays, id, outbox) = with_monitor(200);
+    displays.desk_done(refused(id, 100, Some("No.")), &mut || id);
+    let spec = displays.screens[&id].kind.spec().unwrap();
+    assert_eq!(spec.percent(), 200);
+    assert_eq!(problems(&outbox, id), [for_monitor("No.")]);
+}
+
 /// A headset that says where it looks (`caps::headset::GAZE`).
 fn gazing() -> state::HeadsetCaps {
     state::HeadsetCaps {

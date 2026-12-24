@@ -19,7 +19,7 @@ use crate::encoder::Encoder;
 use crate::platform::{
     AddModel, Cursor, CursorSink, CursorSource, DeskPlan, Desktop, DesktopCaps, FrameSource,
     GpuDevices, Injects, Memory, OpenInput, Origin, Output, OutputHealth, OutputKey, Outputs,
-    PhysicalDisplay, Pointer, Scales, VirtualSpec, Windows,
+    PhysicalDisplay, Pointer, ScaleRefused, Scales, VirtualSpec, Windows,
 };
 use virtual_output::{Screencast, VirtualOutput};
 use windows::KdeWindows;
@@ -153,7 +153,7 @@ impl Desktop for Kde {
 
     /// Only what differs from `current` is sent, in one call: new scales with the
     /// places for the new sizes, so KDE never sees outputs over each other.
-    fn place(&mut self, plan: &DeskPlan, current: &Outputs) -> Result<()> {
+    fn place(&mut self, plan: &DeskPlan, current: &Outputs) -> Result<Vec<ScaleRefused>> {
         let mut settings = scale_settings(&plan.scales);
         settings.extend(
             plan.positions
@@ -166,7 +166,8 @@ impl Desktop for Kde {
         {
             settings.push(format!("output.{p}.priority.1"));
         }
-        kscreen::apply(&settings)
+        kscreen::apply(&settings)?;
+        Ok(Vec::new())
     }
 
     /// Makes sure KDE's primary output (where the Plasma panel lives) is `ours`. Right

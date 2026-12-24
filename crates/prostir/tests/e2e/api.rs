@@ -1204,7 +1204,7 @@ fn the_volume_from_the_pc_reaches_the_headset() {
 /// settings.
 #[test]
 fn a_scale_that_could_not_be_set_is_not_taken() {
-    let (_dir, mut pc, _keys, _headset) = session("api-refused-scale", &Options::default());
+    let (_dir, mut pc, _keys, mut headset) = session("api-refused-scale", &Options::default());
     let Some(bus) = &pc.bus else {
         return;
     };
@@ -1221,18 +1221,86 @@ fn a_scale_that_could_not_be_set_is_not_taken() {
         std::thread::sleep(Duration::from_millis(50));
     };
     let failed = pc.count_log("fake desktop: the scales");
-    pc.desktop("refuse-scale");
-    pc.wait_log(SOON, "fake desktop: the next scale set fails");
+    // Tried once more before it counts as refused.
+    pc.desktop("refuse-scale 2");
+    pc.wait_log(SOON, "fake desktop: the next 2 scales set fail");
     let request = format!(r#"{{"request":"set_scale","id":{},"scale":150}}"#, a.id);
     call(&bus, "Call", &(request.as_str(),)).unwrap();
-    pc.wait_log_after(SOON, "fake desktop: the scales", failed);
+    pc.wait_log_after(SOON, "fake desktop: the scales", failed + 1);
     // Ticks enough to take a scale seen twice.
     std::thread::sleep(Duration::from_secs(3));
     let (_, state) = get_state(&bus);
     let d = state.display(a.id).unwrap();
     // Given in place, refused: it keeps the one it has, still running.
     assert_eq!(d.mode.scale, a.mode.scale, "{d:?}");
+    // The desktop gave no reason: the headset hears what did not happen, once.
+    let said = |v: &View| {
+        let of = |e: &&String| {
+            e.contains("did not change the scale of monitor") && e.contains("to 150%")
+        };
+        v.errors.iter().filter(of).count()
+    };
+    headset.wait(SOON, "told of it", |v| said(v) > 0).unwrap();
+    assert_eq!(said(headset.view()), 1, "{:?}", headset.view().errors);
     assert_eq!(d.state, prostir_api::DisplayState::Running, "{d:?}");
+    assert_eq!(pc.count_log("given on the desktop, taken"), 0);
+}
+
+/// Two monitors given a scale, one of them refused by the desktop, which says why and
+/// what the monitor has: the headset hears the reason once, the state has the scale the
+/// desktop said, and the other monitor keeps its new one.
+#[test]
+fn a_refused_scale_is_told_once_and_the_other_monitor_keeps_its_own() {
+    let (_dir, mut pc, _keys, mut headset) = session("api-refused-one", &Options::default());
+    let Some(bus) = &pc.bus else {
+        return;
+    };
+    let bus = bus.connect();
+    let started = Instant::now();
+    let (a, b) = loop {
+        let (_, state) = get_state(&bus);
+        if let [a, b, ..] = &state.displays[..]
+            && [a, b]
+                .iter()
+                .all(|d| d.desk.is_some() && d.state == prostir_api::DisplayState::Running)
+        {
+            break (a.clone(), b.clone());
+        }
+        assert!(started.elapsed() < SOON, "no two monitors on the desktop");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    const WHY: &str = "This monitor takes no more than 125 %.";
+    pc.desktop(&format!("refuse-scale {} 125 {WHY}", a.output));
+    pc.wait_log(SOON, "fake desktop: the next scale of");
+    for d in [&a, &b] {
+        let request = format!(r#"{{"request":"set_scale","id":{},"scale":200}}"#, d.id);
+        call(&bus, "Call", &(request.as_str(),)).unwrap();
+    }
+    let started = Instant::now();
+    loop {
+        let (_, state) = get_state(&bus);
+        let scale = |id| state.display(id).map(|d| d.mode.scale);
+        if (scale(a.id), scale(b.id)) == (Some(125), Some(200)) {
+            break;
+        }
+        assert!(started.elapsed() < SOON, "{:?}", state.displays);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    headset
+        .wait(SOON, "told why", |v| {
+            v.errors.iter().any(|e| e.ends_with(WHY))
+        })
+        .unwrap();
+    // Looks enough at the outputs to ask or say it again.
+    headset.take_for(Duration::from_secs(3)).unwrap();
+    let number = a.output.trim_start_matches("Fake-");
+    let told = format!("Monitor {number}: {WHY}");
+    let said = headset.view().errors.iter().filter(|e| **e == told).count();
+    assert_eq!(said, 1, "{:?}", headset.view().errors);
+    let (_, state) = get_state(&bus);
+    assert_eq!(state.display(a.id).unwrap().mode.scale, 125);
+    assert_eq!(state.display(b.id).unwrap().mode.scale, 200);
+    assert_eq!(pc.count_log("200 % refused for"), 1, "not asked again");
     assert_eq!(pc.count_log("given on the desktop, taken"), 0);
 }
 

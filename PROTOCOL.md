@@ -1834,7 +1834,8 @@ A host SHOULD give a scale its desktop does not take for that size as the neares
 takes among `Limits.scales`, the larger of two as near, as the current host does
 (Hyprland takes only scales that make whole logical pixels: 2560x1440 at 150 % is not
 one). A scale the desktop refuses leaves the monitor at the one it has, which
-`Displays` MUST show, and the layout goes on without it.
+`Displays` MUST show, and the layout goes on without it (the current host also says
+`Problem` with `DESKTOP` and the reason, once for each refusal).
 
 ### Commands
 

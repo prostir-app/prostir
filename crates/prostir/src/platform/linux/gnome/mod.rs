@@ -42,8 +42,8 @@ use super::pipewire::pointer::SinkSlot;
 use crate::errors::UserError;
 use crate::platform::{
     AddModel, CursorSink, CursorSource, DeskPlan, Desktop, DesktopCaps, Geometry, GpuDevices,
-    Injects, NotYet, OpenInput, Output, OutputKey, Outputs, PhysicalDisplay, Pointer, Scales,
-    VirtualSpec, Windows,
+    Injects, NotYet, OpenInput, Output, OutputKey, Outputs, PhysicalDisplay, Pointer, ScaleRefused,
+    Scales, VirtualSpec, Windows,
 };
 use bus::{Cast, CursorMode, Mutter};
 use config::{Changes, Layout, Monitor, State};
@@ -448,10 +448,11 @@ impl Desktop for Gnome {
         )))
     }
 
-    fn place(&mut self, plan: &DeskPlan, _current: &Outputs) -> Result<()> {
+    fn place(&mut self, plan: &DeskPlan, _current: &Outputs) -> Result<Vec<ScaleRefused>> {
         let mut book = self.book.lock().unwrap();
         book.plan = Some(plan.clone());
-        apply_plan(&*self.mutter, &book, plan)
+        apply_plan(&*self.mutter, &book, plan)?;
+        Ok(Vec::new())
     }
 
     /// Mutter can give the primary monitor to another after the displays changed

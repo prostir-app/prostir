@@ -326,11 +326,17 @@ pub enum Done {
         id: ScreenId,
         percent: u16,
     },
-    /// The desktop did not take monitor `id`'s new scale in place: it stays at
-    /// `percent`, the scale it has.
+    /// The desktop did not give monitor `id` the scale `asked` in place: it has
+    /// `percent` (both in percent), as the desktop says, or as far as is known where it
+    /// did not say (`known` false). `why` is for the person, in their language, where
+    /// the desktop gave a reason. Said once for each refusal: the scale is not asked
+    /// for again while it is the one wanted.
     ScaleRefused {
         id: ScreenId,
+        asked: u16,
         percent: u16,
+        known: bool,
+        why: Option<String>,
     },
     /// The PC's own displays, connected and on now.
     Physical(Vec<PhysicalDisplay>),

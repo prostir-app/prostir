@@ -38,7 +38,8 @@ use crate::platform::linux::wlroots::{
 };
 use crate::platform::{
     AddModel, CursorSource, DeskPlan, Desktop, DesktopCaps, GpuDevices, Injects, OpenInput, Output,
-    OutputKey, Outputs, PhysicalDisplay, Pointer, Scales, Unavailable, VirtualSpec, Windows,
+    OutputKey, Outputs, PhysicalDisplay, Pointer, ScaleRefused, Scales, Unavailable, VirtualSpec,
+    Windows,
 };
 use ipc::{Client, GET_OUTPUTS, GET_VERSION, quoted};
 use windows::SwayWindows;
@@ -699,7 +700,7 @@ impl Desktop for Sway {
     }
 
     /// Sway has no primary output. New scales go with the places, live.
-    fn place(&mut self, plan: &DeskPlan, _current: &Outputs) -> Result<()> {
+    fn place(&mut self, plan: &DeskPlan, _current: &Outputs) -> Result<Vec<ScaleRefused>> {
         let positions: Vec<(String, i32, i32)> = plan
             .positions
             .iter()
@@ -710,7 +711,8 @@ impl Desktop for Sway {
             .iter()
             .map(|(key, percent)| (key.to_string(), f64::from(*percent) / 100.0))
             .collect();
-        self.state.place(&positions, &scales)
+        self.state.place(&positions, &scales)?;
+        Ok(Vec::new())
     }
 
     fn windows(&mut self) -> Option<&mut dyn Windows> {

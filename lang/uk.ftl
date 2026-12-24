@@ -451,6 +451,15 @@ pc-displays-encoding-more = (+{ $n } ще)
 # $w, $h (Number): the picture's size in pixels, $codec: the codec's name
 pc-displays-encoding-is-larger-than-the-headset-decodes = { $w }x{ $h }: більше, ніж шолом декодує в { $codec }
 
+## src/displays/mod.rs
+
+# $number (Number): the monitor's number, $scale (Number): the scale asked for, $now (Number): the scale the monitor has, both in percent
+pc-displays-scale-not-changed = Стільниця не змінила масштаб монітора { $number } на { $scale } %. Зараз він { $now } %.
+# $number (Number): the monitor's number, $scale (Number): the scale asked for in percent; the one the monitor has could not be read
+pc-displays-scale-not-changed-now-unknown = Стільниця не змінила масштаб монітора { $number } на { $scale } %.
+# $number (Number): the monitor's number, $why (String): why it did not get its scale, whole sentences from the desktop
+pc-displays-scale-refused = Монітор { $number }: { $why }
+
 ## src/displays/parts.rs
 
 # $n (Number): how many it takes

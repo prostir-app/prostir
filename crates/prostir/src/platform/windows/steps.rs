@@ -18,6 +18,7 @@ use std::fmt;
 use crate::i18n::{f, t};
 use crate::platform::windows_displays::Target;
 use crate::platform::windows_pixels::Dpi;
+use crate::platform::{OutputKey, ScaleRefused};
 
 /// The scales Prostir gives a monitor on Windows, in percent.
 pub const STEPS: [u16; 5] = [100, 125, 150, 175, 200];
@@ -96,6 +97,17 @@ pub struct Refused {
     pub to: u16,
     /// The scale the monitor has now; none where that could not be read.
     pub now: Option<u16>,
+}
+
+impl Refused {
+    /// As the core hears it of monitor `key` (see `Desktop::place`).
+    pub fn of(&self, key: OutputKey) -> ScaleRefused {
+        ScaleRefused {
+            key,
+            why: Some(self.to_string()),
+            now: self.now,
+        }
+    }
 }
 
 /// For the person, in their language.
@@ -689,6 +701,20 @@ mod tests {
         let limit = text(Why::TooLarge { max: 125 }, Some(100));
         assert!(limit.contains("125") && limit.contains("100"), "{limit}");
         assert_eq!(text(Why::Gone, None), t("pc-errors-no-such-display"));
+    }
+
+    /// When the call breaks, the monitor stays as it was, and the core hears the text for
+    /// the person and the scale there is.
+    #[test]
+    fn a_call_that_breaks_is_told_to_the_core() {
+        let mut m = Monitor::new(100, 100, 200);
+        m.does = vec![Does::Fails];
+        let refused = m.refuses(150);
+        assert_eq!(m.percent(), 100);
+        let key = OutputKey::new("monitor");
+        let told = refused.of(key.clone());
+        assert_eq!((told.key, told.now), (key, Some(100)));
+        assert_eq!(told.why, Some(refused.to_string()));
     }
 
     #[test]
