@@ -227,6 +227,8 @@ impl Rect {
 /// number is better.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Fit {
+    /// With the output whose picture it shows too.
+    Twin,
     /// Where it was against its neighbour, by its offset there.
     Exact(u32),
     /// Slid along that side of the neighbour, by how far.
@@ -287,8 +289,7 @@ fn lay_again(
             for (a, to) in placed.iter().enumerate() {
                 let Some(to) = *to else { continue };
                 let (fit, rect) = if from[a] == from[b] && sizes[a] == sizes[b] {
-                    // The same picture on two monitors.
-                    (Fit::Exact(0), to)
+                    (Fit::Twin, to)
                 } else if let Some(touch) = from[a].contact(from[b]) {
                     let Some(found) = room(against(a, to, b, &touch), to, &touch, &taken) else {
                         continue;
@@ -665,6 +666,22 @@ mod tests {
         assert_eq!(logical[2], logical[1]);
     }
 
+    /// A twin goes before any contact, one as exact too: the primary and its clone here
+    /// are also right below the first one.
+    #[test]
+    fn a_mirrored_output_goes_to_its_twin_before_any_neighbour() {
+        let outputs = [
+            output(0, 0, 2560, 1440, 200),
+            output(-2560, 0, 2560, 1440, 150),
+            output(-2560, 1440, 2560, 1440, 300),
+            output(0, 1440, 768, 1366, 200),
+            output(0, 1440, 768, 1366, 200),
+        ];
+        let logical = to_logical(&outputs, 3);
+        assert_eq!(logical[3], rect(0, 0, 384, 683));
+        assert_eq!(logical[4], logical[3]);
+    }
+
     /// Caught while the desktop changes, outputs may not touch: they still get places
     /// that do not overlap.
     #[test]
@@ -734,8 +751,15 @@ mod tests {
                 let mut new = self.output(percents);
                 let to = all[self.below(all.len() as i32) as usize].px;
                 let (w, h) = (new.px.w, new.px.h);
-                let along_y = to.y - h + 1 + self.below(to.h + h - 1);
-                let along_x = to.x - w + 1 + self.below(to.w + w - 1);
+                // Often in line with it, as people place them.
+                let (along_x, along_y) = if self.below(3) == 0 {
+                    (to.x, to.y)
+                } else {
+                    (
+                        to.x - w + 1 + self.below(to.w + w - 1),
+                        to.y - h + 1 + self.below(to.h + h - 1),
+                    )
+                };
                 (new.px.x, new.px.y) = match self.below(4) {
                     0 => (to.x + to.w, along_y),
                     1 => (to.x - w, along_y),
@@ -837,6 +861,38 @@ mod tests {
             }
         }
         assert!(apart * 100 < all, "{apart} of {all} touch no old neighbour");
+    }
+
+    /// The same with outputs that show the picture of another one: they stay with it,
+    /// both ways, and the rest is a desktop as without them.
+    #[test]
+    fn any_desktop_with_mirrored_outputs_stays_one() {
+        let mut numbers = Numbers(6);
+        for round in 0..5000 {
+            let mut outputs = numbers.desktop(&PERCENTS);
+            for _ in 0..=numbers.below(3) {
+                let twin = outputs[numbers.below(outputs.len() as i32) as usize];
+                outputs.insert(numbers.below(outputs.len() as i32 + 1) as usize, twin);
+            }
+            let primary = numbers.below(outputs.len() as i32) as usize;
+            let px: Vec<Rect> = outputs.iter().map(|o| o.px).collect();
+            let logical = to_logical(&outputs, primary);
+            let back = to_pixels(&plan(&outputs, &logical), primary);
+            for (from, to) in [(&px, &logical), (&logical, &back)] {
+                let what = format!("{round}: {from:?}");
+                let mut once: Vec<usize> = Vec::new();
+                for i in 0..from.len() {
+                    match once.iter().find(|&&j| from[j] == from[i]) {
+                        Some(&j) => assert_eq!(to[i], to[j], "{what}"),
+                        None => once.push(i),
+                    }
+                }
+                let first = once.iter().position(|&i| from[i] == from[primary]);
+                let of = |all: &[Rect]| -> Vec<Rect> { once.iter().map(|&i| all[i]).collect() };
+                assert_a_desktop(&of(to), first.unwrap(), &what);
+                lost(&of(from), &of(to));
+            }
+        }
     }
 
     /// With every scale at 100 % only the shift is left, whatever the shape.
