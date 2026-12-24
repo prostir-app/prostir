@@ -148,7 +148,7 @@ mod windows_asks;
     expect(dead_code, reason = "for the desktop, which does not connect yet")
 )]
 #[path = "windows/displays.rs"]
-mod windows_displays;
+pub(crate) mod windows_displays;
 #[cfg(any(all(windows, not(feature = "fake-desktop")), test))]
 #[path = "windows/names.rs"]
 mod windows_names;
@@ -158,7 +158,7 @@ mod windows_names;
     expect(dead_code, reason = "for the desktop, which does not connect yet")
 )]
 #[path = "windows/pixels.rs"]
-mod windows_pixels;
+pub(crate) mod windows_pixels;
 
 // A desktop inside the process, for the end-to-end tests only (see `fake/mod.rs`). It
 // replaces the whole platform, so a test build never touches the real desktop.

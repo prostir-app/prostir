@@ -9,16 +9,21 @@
 //! number) changes between starts. A key does not, and fits the protocol's connector:
 //! - ours: `PSR0001-7`, the name Windows gives the monitor's model (its maker's code and
 //!   product) and the screen's number, which the driver writes as the serial number;
-//! - any other: `DELA0EC-1a2b3c4d-9f8e7d6c`, the same name, a hash of the monitor's
-//!   device path and a hash of who its EDID says it is; `MON-1a2b3c4d` without an EDID.
+//! - any other: `MON-1a2b3c4d`, a hash of the monitor's device path, which is the same
+//!   after a restart and another one in another port, as a connector's name on Linux.
 //!
-//! The device path is the same after a restart and another one in another port, as a
-//! connector's name on Linux. A display moved to another port is still known, by the
-//! text of [`PhysicalDisplay::edid`], where no other says the same: the core's rule on
-//! every desktop. Two monitors with one EDID differ by their paths. The hash of the EDID
-//! is there for a monitor changed for another of its model in the same port; it covers
-//! the maker, model, serial number and date, not the modes, which some monitors change
-//! with a setting in their menu.
+//! Nothing of the EDID is in the key (the owner, 2026-12-24): Windows may give a monitor
+//! before its EDID can be read, and the key must not change when it can. Who the monitor
+//! is says the text of [`PhysicalDisplay::edid`], and the core goes by it on every
+//! desktop: it finds a display moved to another port, and takes another one in the same
+//! port for a new one. Two monitors with one EDID differ by their paths.
+//!
+//! The path has the monitor's hardware id in it, so it may be another one where Windows
+//! could not tell the monitor's model at first. That was not checked on a real PC.
+//!
+//! One key does change at a restart: that of an output for which Windows has no monitor
+//! (one forced on), and whose adapter's instance id could not be read either. Nothing
+//! but the adapter's LUID and the target's number is left to tell it by.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -71,6 +76,39 @@ pub struct Seen {
     pub primary: bool,
 }
 
+/// Where a path of the display configuration starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    /// Its name (`\\.\DISPLAY1`); none where Windows no longer knows it.
+    pub name: Option<String>,
+    /// Its place in pixels, where the configuration says it.
+    pub place: Option<(i32, i32)>,
+}
+
+/// Whether the display configuration, asked first, and the monitors, asked after it, are
+/// of the same desktop: each path (`sources`) starts at a monitor that is where the
+/// configuration has it, and each of `monitors` (name and place) is the start of a path,
+/// or of several where they show the same picture.
+pub fn same_desktop(sources: &[Source], monitors: &[(&str, (i32, i32))]) -> bool {
+    let has_monitor = |s: &Source| {
+        monitors.iter().any(|(name, place)| {
+            s.name.as_deref() == Some(*name) && s.place.is_none_or(|at| at == *place)
+        })
+    };
+    let has_path = |name: &str| sources.iter().any(|s| s.name.as_deref() == Some(name));
+    sources.iter().all(has_monitor) && monitors.iter().all(|(name, _)| has_path(name))
+}
+
+/// The model in a device path or instance id, for the log (`DELA0EC`, `VEN_10DE&...`):
+/// what comes after it can hold a serial number.
+pub fn model_in(device: &str) -> &str {
+    device
+        .trim_start_matches(r"\\?\")
+        .split(['#', '\\'])
+        .nth(1)
+        .unwrap_or("unknown")
+}
+
 /// Whose an output is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -119,8 +157,6 @@ struct Identity {
     /// Its name and serial number as text, where it has them.
     name: Option<String>,
     serial_text: Option<String>,
-    /// A hash of all of these and its date.
-    hash: u32,
 }
 
 impl Desk {
@@ -241,12 +277,6 @@ fn identity(edid: &[u8]) -> Option<Identity> {
     let packed = u16::from_be_bytes([base[8], base[9]]);
     let maker = [packed >> 10, packed >> 5, packed].map(|v| (v & 31) as u8);
     let product = u16::from_le_bytes([base[10], base[11]]);
-    // Bytes 8 to 17: maker, product, serial number, week and year.
-    let mut who = base[8..18].to_vec();
-    for t in [&name, &serial_text] {
-        who.push(0);
-        who.extend(t.iter().flat_map(|t| t.bytes()));
-    }
     Some(Identity {
         model: maker.iter().all(|v| (1..=26).contains(v)).then(|| Model {
             maker: maker.map(|v| v + b'@'),
@@ -255,7 +285,6 @@ fn identity(edid: &[u8]) -> Option<Identity> {
         serial: u32::from_le_bytes([base[12], base[13], base[14], base[15]]),
         name,
         serial_text,
-        hash: hash(&who),
     })
 }
 
@@ -298,7 +327,7 @@ impl Display {
             .or_else(|| id.as_ref()?.name.clone())
             .unwrap_or_else(|| seen.source.trim_start_matches(r"\\.\").to_owned());
         Self {
-            key: key(seen, kind, id.as_ref()),
+            key: key(seen, kind),
             kind,
             target: seen.target,
             label,
@@ -351,7 +380,7 @@ fn made_by_software(instance: &str) -> bool {
 }
 
 /// The key of an output (see the module).
-fn key(seen: &Seen, kind: Kind, id: Option<&Identity>) -> OutputKey {
+fn key(seen: &Seen, kind: Kind) -> OutputKey {
     if let Kind::Ours(screen) = kind {
         return OutputKey::new(format!("{OURS}-{}", screen.number()));
     }
@@ -365,14 +394,8 @@ fn key(seen: &Seen, kind: Kind, id: Option<&Identity>) -> OutputKey {
         seen.path.clone()
     };
     // Windows does not tell the cases of a device path apart.
-    let mut key = format!("MON-{:08x}", hash(place.to_ascii_uppercase().as_bytes()));
-    if let Some(id) = id {
-        if let Some(model) = id.model {
-            key.replace_range(..3, &model.to_string());
-        }
-        let _ = write!(key, "-{:08x}", id.hash);
-    }
-    OutputKey::new(key)
+    let hash = hash(place.to_ascii_uppercase().as_bytes());
+    OutputKey::new(format!("MON-{hash:08x}"))
 }
 
 impl std::fmt::Display for Model {
@@ -484,6 +507,44 @@ mod tests {
         one(seen).key.to_string()
     }
 
+    #[test]
+    fn a_desktop_that_changed_between_the_calls_is_noticed() {
+        let from = |name: &str, x| Source {
+            name: Some(name.into()),
+            place: Some((x, 0)),
+        };
+        let two = [from("1", 0), from("2", 1920)];
+        let monitors = [("1", (0, 0)), ("2", (1920, 0))];
+        assert!(same_desktop(&two, &monitors));
+        assert!(same_desktop(&[], &[]));
+        // One came, one went, one moved.
+        assert!(!same_desktop(&two[..1], &monitors));
+        assert!(!same_desktop(&two, &monitors[..1]));
+        assert!(!same_desktop(&two, &[("1", (0, 0)), ("2", (2560, 0))]));
+        // Two monitors with the same picture are one to the rest of Windows.
+        let clones = [from("1", 0), from("1", 0)];
+        assert!(same_desktop(&clones, &monitors[..1]));
+        assert!(!same_desktop(&clones, &monitors));
+        // A place not said decides nothing; a source gone does.
+        let mut some = two;
+        some[1].place = None;
+        assert!(same_desktop(&some, &monitors));
+        some[1].name = None;
+        assert!(!same_desktop(&some, &monitors));
+    }
+
+    #[test]
+    fn the_log_names_a_model_without_a_serial_number() {
+        assert_eq!(model_in(&path("DELA0EC", 1)), "DELA0EC");
+        assert_eq!(model_in(r"DISPLAY\DELA0EC\5&2B9F7D1&0&UID1"), "DELA0EC");
+        assert_eq!(
+            model_in(r"USB\VID_17E9&PID_6000\SERIAL42"),
+            "VID_17E9&PID_6000"
+        );
+        assert_eq!(model_in("odd"), "unknown");
+        assert_eq!(model_in(""), "unknown");
+    }
+
     /// FNV-1a's published test vectors.
     #[test]
     fn the_hash_is_fnv_1a() {
@@ -515,12 +576,12 @@ mod tests {
     fn keys_have_their_form_and_fit_the_protocol() {
         let k = key(seen());
         let parts: Vec<&str> = k.split('-').collect();
-        assert_eq!(parts.len(), 3, "{k}");
-        assert_eq!(parts[0], "DELA0EC");
-        for hash in &parts[1..] {
-            assert_eq!(hash.len(), 8, "{k}");
-            assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()), "{k}");
-        }
+        assert_eq!(
+            (parts.len(), parts[0], parts[1].len()),
+            (2, "MON", 8),
+            "{k}"
+        );
+        assert!(parts[1].bytes().all(|b| b.is_ascii_hexdigit()), "{k}");
         assert_eq!(key(ours(7)), "PSR0001-7");
         let longest = key(ours(u32::MAX));
         for k in [k, longest] {
@@ -538,13 +599,12 @@ mod tests {
         again.path = again.path.to_lowercase();
         again.output = output(-1920, 0, 1920, 1080, 96);
         assert_eq!(key(again), key(seen()));
-        // A setting in the monitor's menu changed the modes it offers.
-        let mut again = seen();
-        let edid = again.edid.as_mut().unwrap();
-        edid[54] ^= 0xFF;
-        edid[126] = 1;
-        edid.resize(256, 7);
-        assert_eq!(key(again), key(seen()));
+        // Nor does what the EDID says, or whether it can be read.
+        let silent = Seen {
+            edid: None,
+            ..seen()
+        };
+        assert_eq!(key(silent), key(seen()));
     }
 
     /// In another port the key is another one, and what the display says of itself is
@@ -560,13 +620,14 @@ mod tests {
         assert_eq!(one(seen()).edid.as_deref(), Some("DEL DELL U2720Q 8XYZ123"));
     }
 
+    /// The port's key is the same then; the core tells the two apart by this text.
     #[test]
-    fn another_monitor_of_the_model_in_the_same_port_has_another_key() {
+    fn another_monitor_of_the_model_in_the_same_port_has_another_edid() {
         let other = Seen {
             edid: Some(dell(810_635_349, "8XYZ124")),
             ..seen()
         };
-        assert_ne!(key(other), key(seen()));
+        assert_ne!(one(other).edid, one(seen()).edid);
     }
 
     #[test]
@@ -594,7 +655,6 @@ mod tests {
             ..seen()
         };
         let d = one(nameless);
-        assert!(d.key.as_str().starts_with("DELA0EC-"));
         assert_eq!(d.edid.as_deref(), Some("DEL A0EC"));
         // The number, where there is no text.
         let numbered = Seen {
@@ -610,8 +670,6 @@ mod tests {
             ..seen()
         };
         let d = one(silent(1));
-        assert_eq!(d.key.as_str().len(), "MON-1a2b3c4d".len());
-        assert!(d.key.as_str().starts_with("MON-"));
         assert_eq!(d.edid, None);
         assert_eq!(d.label, "DISPLAY1");
         assert_eq!(key(silent(1)), key(silent(1)));
@@ -745,17 +803,15 @@ mod tests {
         }
         let outputs = desk.outputs();
         assert_eq!(outputs.len(), 4);
-        let at = |start: &str| {
-            let (_, g) = outputs
-                .iter()
-                .find(|(k, _)| k.as_str().starts_with(start))
-                .unwrap();
+        let at = |id: u32| {
+            let on = |d: &&Display| d.target == target(id);
+            let g = &outputs[&desk.displays().iter().find(on).unwrap().key];
             (g.x, g.y, g.w, g.h, g.priority, g.is_virtual)
         };
-        assert_eq!(at("BOE0A1B"), (0, 0, 1920, 1080, Some(1), false));
-        assert_eq!(at("DELA0EC"), (1920, 0, 2560, 1440, None, false));
-        assert_eq!(at("PSR0001-3"), (-2560, 0, 2560, 1440, None, true));
-        assert_eq!(at("MTT1337"), (0, 1080, 1920, 1080, None, true));
+        assert_eq!(at(1), (0, 0, 1920, 1080, Some(1), false));
+        assert_eq!(at(4353), (1920, 0, 2560, 1440, None, false));
+        assert_eq!(at(256), (-2560, 0, 2560, 1440, None, true));
+        assert_eq!(at(9), (0, 1080, 1920, 1080, None, true));
         assert!(outputs.values().all(|g| g.enabled));
     }
 

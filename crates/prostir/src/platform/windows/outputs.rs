@@ -14,15 +14,16 @@
 //!
 //! These calls may block, so only the desktop's worker makes them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::ptr::{null, null_mut};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use log::warn;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_Device_Interface_PropertyW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW,
-    CM_Open_DevNode_Key, CM_REGISTRY_HARDWARE, CR_SUCCESS, MAX_DEVICE_ID_LEN,
+    CM_Open_DevNode_Key, CM_REGISTRY_HARDWARE, CR_INVALID_DATA, CR_SUCCESS, MAX_DEVICE_ID_LEN,
     RegDisposition_OpenExisting,
 };
 use windows_sys::Win32::Devices::Display::{
@@ -47,7 +48,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 use windows_sys::core::BOOL;
 
 use super::memory::{text, wide};
-use crate::platform::windows_displays::{Desk, Seen, Target, adapter_id};
+use crate::platform::windows_displays::{
+    Desk, Seen, Source, Target, adapter_id, model_in, same_desktop,
+};
 use crate::platform::windows_pixels::{Dpi, Output, Rect};
 use crate::screen::ScreenId;
 
@@ -70,31 +73,42 @@ pub fn desk(made: &HashMap<Target, ScreenId>) -> io::Result<Desk> {
         }
         last = seen;
     }
-    warn!("the desktop keeps changing: some of its outputs may be missing");
+    warn!("the desktop keeps changing: some outputs may be missing or out of place");
     Ok(Desk::new(&last, made))
 }
 
 /// The outputs that are on, and whether every call spoke of the same desktop.
 fn look() -> io::Result<(Vec<Seen>, bool)> {
     let (paths, modes) = active_paths()?;
-    let monitors = monitors()?;
-    let mut settled = true;
-    let mut seen = Vec::new();
-    for path in &paths {
-        let place = source_place(path, &modes);
-        let one = see(path, &monitors)
-            .filter(|s| place.is_none_or(|at| at == (s.output.px.x, s.output.px.y)));
-        settled &= one.is_some();
-        seen.extend(one);
-    }
+    let (monitors, none_gone) = monitors()?;
+    let sources: Vec<Source> = paths.iter().map(|p| source(p, &modes)).collect();
+    let places: Vec<(&str, (i32, i32))> = monitors
+        .iter()
+        .map(|m| (m.name.as_str(), (m.output.px.x, m.output.px.y)))
+        .collect();
+    let seen: Vec<Seen> = paths
+        .iter()
+        .zip(&sources)
+        .filter_map(|(path, source)| see(path, source.name.as_deref()?, &monitors))
+        .collect();
+    let settled = none_gone && seen.len() == paths.len() && same_desktop(&sources, &places);
     Ok((seen, settled))
 }
 
-/// The output of `path`; none where Windows no longer knows a part of it.
-fn see(path: &DISPLAYCONFIG_PATH_INFO, monitors: &[Monitor]) -> Option<Seen> {
-    let (source, target) = (&path.sourceInfo, &path.targetInfo);
-    let name: DISPLAYCONFIG_SOURCE_DEVICE_NAME = ask(source.adapterId, source.id)?;
-    let name = text(&name.viewGdiDeviceName);
+/// The source of `path`: its name and place.
+fn source(path: &DISPLAYCONFIG_PATH_INFO, modes: &[DISPLAYCONFIG_MODE_INFO]) -> Source {
+    let info = &path.sourceInfo;
+    let name: Option<DISPLAYCONFIG_SOURCE_DEVICE_NAME> = ask(info.adapterId, info.id);
+    Source {
+        name: name.map(|n| text(&n.viewGdiDeviceName)),
+        place: source_place(path, modes),
+    }
+}
+
+/// The output of `path`, whose source is `name`; none where Windows no longer knows a
+/// part of it.
+fn see(path: &DISPLAYCONFIG_PATH_INFO, name: &str, monitors: &[Monitor]) -> Option<Seen> {
+    let target = &path.targetInfo;
     let monitor = monitors.iter().find(|m| m.name == name)?;
     let device: DISPLAYCONFIG_TARGET_DEVICE_NAME = ask(target.adapterId, target.id)?;
     let device_path = text(&device.monitorDevicePath);
@@ -105,11 +119,15 @@ fn see(path: &DISPLAYCONFIG_PATH_INFO, monitors: &[Monitor]) -> Option<Seen> {
             id: target.id,
         },
         technology: target.outputTechnology,
-        adapter: adapter.and_then(|a| instance_id(&text(&a.adapterDevicePath))),
-        edid: instance_id(&device_path).and_then(|id| edid(&id)),
+        adapter: adapter.and_then(|a| {
+            let path = text(&a.adapterDevicePath);
+            or_said(&path, instance_id(&path))
+        }),
+        edid: or_said(&device_path, instance_id(&device_path))
+            .and_then(|id| or_said(&device_path, edid(&id))),
         path: device_path,
         name: text(&device.monitorFriendlyDeviceName),
-        source: name,
+        source: name.to_owned(),
         output: monitor.output,
         primary: monitor.primary,
     })
@@ -166,15 +184,16 @@ fn source_place(
     path: &DISPLAYCONFIG_PATH_INFO,
     modes: &[DISPLAYCONFIG_MODE_INFO],
 ) -> Option<(i32, i32)> {
-    let source = &path.sourceInfo;
-    // With this flag the union holds two halves instead of one index. Windows sets it
-    // only for callers that say they know it, which this one does not.
-    if path.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE != 0 {
-        return None;
-    }
-    // SAFETY: without the flag above the union holds the index; both its fields are a
-    // u32, any value of which is valid.
-    let index = unsafe { source.Anonymous.modeInfoIdx };
+    let union = &path.sourceInfo.Anonymous;
+    let index = if path.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE == 0 {
+        // SAFETY: without the flag the union holds the index.
+        unsafe { union.modeInfoIdx }
+    } else {
+        // SAFETY: with the flag it holds two halves of a u32: the clone group in the low
+        // one, the index in the high one.
+        let halves = unsafe { union.Anonymous._bitfield };
+        halves >> 16
+    };
     // An index that says "none" is past the end too.
     let mode = modes.get(usize::try_from(index).ok()?)?;
     if mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
@@ -239,8 +258,8 @@ struct Monitor {
     primary: bool,
 }
 
-/// The monitors of the desktop.
-fn monitors() -> io::Result<Vec<Monitor>> {
+/// The monitors of the desktop, and whether none was gone before it was asked about.
+fn monitors() -> io::Result<(Vec<Monitor>, bool)> {
     /// Keeps `monitor` in the list `list` points to.
     unsafe extern "system" fn keep(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
         // SAFETY: the address of the list below, which nothing else uses during
@@ -259,7 +278,10 @@ fn monitors() -> io::Result<Vec<Monitor>> {
         // The call documents no error code.
         return Err(io::Error::other("Windows does not list its monitors"));
     }
-    Ok(handles.into_iter().filter_map(monitor).collect())
+    let count = handles.len();
+    let all: Vec<Monitor> = handles.into_iter().filter_map(monitor).collect();
+    let none_gone = all.len() == count;
+    Ok((all, none_gone))
 }
 
 /// What Windows says of a monitor; none for one just gone.
@@ -304,11 +326,39 @@ fn monitor(handle: HMONITOR) -> Option<Monitor> {
     })
 }
 
-/// The instance id of the device whose interface is at `path`.
-fn instance_id(path: &str) -> Option<String> {
-    if path.is_empty() {
-        return None;
+/// What could not be read of a device, and the system's code for why.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Unread {
+    what: &'static str,
+    code: u32,
+}
+
+/// What was read of the device at `path`; what was not is said in the log, once for each
+/// model and reason, as the outputs are looked at again and again. An output without a
+/// monitor has no path, and nothing to say.
+fn or_said<T>(path: &str, read: Result<T, Unread>) -> Option<T> {
+    static SAID: Mutex<BTreeSet<(String, Unread)>> = Mutex::new(BTreeSet::new());
+    match read {
+        Ok(it) => Some(it),
+        Err(_) if path.is_empty() => None,
+        Err(e) => {
+            let model = model_in(path);
+            let line = format!("cannot read {} of {model}: code {}", e.what, e.code);
+            let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+            if said.insert((model.to_owned(), e)) {
+                warn!("{line}");
+            }
+            None
+        }
     }
+}
+
+/// The instance id of the device whose interface is at `path`.
+fn instance_id(path: &str) -> Result<String, Unread> {
+    let unread = |code| Unread {
+        what: "the instance id",
+        code,
+    };
     // Its longest and a 0.
     let mut id = [0u16; MAX_DEVICE_ID_LEN as usize + 1];
     let mut size = size_of_val(&id) as u32;
@@ -326,22 +376,26 @@ fn instance_id(path: &str) -> Option<String> {
             0,
         )
     };
-    (code == CR_SUCCESS && kind == DEVPROP_TYPE_STRING)
-        .then(|| text(&id))
-        .filter(|id| !id.is_empty())
+    if code != CR_SUCCESS {
+        return Err(unread(code));
+    }
+    if kind != DEVPROP_TYPE_STRING || id[0] == 0 {
+        return Err(unread(CR_INVALID_DATA));
+    }
+    Ok(text(&id))
 }
 
 /// The EDID Windows keeps for the monitor with this instance id.
-fn edid(instance: &str) -> Option<Vec<u8>> {
+fn edid(instance: &str) -> Result<Vec<u8>, Unread> {
     /// The longest one there can be: 256 blocks.
     const LONGEST: usize = 256 * 128;
     let id = wide(instance);
     let mut node = 0;
     // SAFETY: a string ending in a 0 and a number to write, this function's.
-    if unsafe { CM_Locate_DevNodeW(&raw mut node, id.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) }
-        != CR_SUCCESS
-    {
-        return None;
+    let code = unsafe { CM_Locate_DevNodeW(&raw mut node, id.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
+    if code != CR_SUCCESS {
+        let what = "the device";
+        return Err(Unread { what, code });
     }
     let mut key: HKEY = null_mut();
     // SAFETY: a handle to write, this function's; a device just gone only fails.
@@ -356,7 +410,8 @@ fn edid(instance: &str) -> Option<Vec<u8>> {
         )
     };
     if code != CR_SUCCESS {
-        return None;
+        let what = "the registry key";
+        return Err(Unread { what, code });
     }
     let key = Key(key);
     let mut bytes = vec![0u8; LONGEST];
@@ -376,10 +431,11 @@ fn edid(instance: &str) -> Option<Vec<u8>> {
         )
     };
     if code != 0 {
-        return None;
+        let what = "the EDID";
+        return Err(Unread { what, code });
     }
     bytes.truncate(size as usize);
-    Some(bytes)
+    Ok(bytes)
 }
 
 /// An open key of the registry.
@@ -397,11 +453,14 @@ mod tests {
     use std::io::Write;
 
     use prostir_proto::state::MAX_CONNECTOR;
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CR_NO_SUCH_DEVNODE;
     use windows_sys::Win32::Devices::Display::{
         DISPLAYCONFIG_MODE_INFO_TYPE_TARGET, DISPLAYCONFIG_SOURCE_MODE,
     };
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NOT_SUPPORTED, POINTL};
-    use windows_sys::Win32::Graphics::Gdi::DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    use windows_sys::Win32::Graphics::Gdi::{
+        DISPLAYCONFIG_PATH_MODE_IDX_INVALID, DISPLAYCONFIG_PATH_SOURCE_MODE_IDX_INVALID,
+    };
     use windows_sys::Win32::System::WindowsProgramming::MulDiv;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetSystemMetrics, SM_CMONITORS, SM_CXSCREEN, SM_CYSCREEN,
@@ -435,7 +494,11 @@ mod tests {
     fn this_pcs_outputs_are_listed() {
         let Some(desk) = here() else { return };
         for d in desk.displays() {
-            say(&format!("{d:?}"));
+            // Without the EDID, which has the serial number of a person's monitor.
+            say(&format!(
+                "{} {:?} {:?} {:?}",
+                d.key, d.kind, d.output, d.logical
+            ));
         }
         let outputs = desk.outputs();
         assert_eq!(
@@ -488,9 +551,10 @@ mod tests {
 
     #[test]
     fn a_device_that_is_not_there_has_no_edid() {
-        assert_eq!(instance_id(""), None);
-        assert_eq!(instance_id(r"\\?\DISPLAY#NONE0000#1#{0}"), None);
-        assert_eq!(edid(r"DISPLAY\NONE0000\1&2&3&UID4"), None);
+        assert!(instance_id("").is_err());
+        assert!(instance_id(r"\\?\DISPLAY#NONE0000#1#{0}").is_err());
+        let gone = edid(r"DISPLAY\NONE0000\1&2&3&UID4").unwrap_err();
+        assert_eq!((gone.what, gone.code), ("the device", CR_NO_SUCH_DEVNODE));
     }
 
     /// The unions are read only as their tags say.
@@ -518,8 +582,14 @@ mod tests {
             path.sourceInfo.Anonymous.modeInfoIdx = none;
             assert_eq!(source_place(&path, &modes), None);
         }
-        path.sourceInfo.Anonymous.modeInfoIdx = 1;
+        // With virtual modes: the index in the high half, the clone group in the low.
         path.flags = DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE;
+        path.sourceInfo.Anonymous.Anonymous._bitfield = 1 << 16 | 7;
+        assert_eq!(source_place(&path, &modes), Some((-1920, 40)));
+        path.sourceInfo.Anonymous.Anonymous._bitfield = 7 << 16 | 1;
+        assert_eq!(source_place(&path, &modes), None);
+        path.sourceInfo.Anonymous.Anonymous._bitfield =
+            DISPLAYCONFIG_PATH_SOURCE_MODE_IDX_INVALID << 16 | 1;
         assert_eq!(source_place(&path, &modes), None);
     }
 }
