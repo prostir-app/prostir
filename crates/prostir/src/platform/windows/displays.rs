@@ -16,7 +16,11 @@
 //! before its EDID can be read, and the key must not change when it can. Who the monitor
 //! is says the text of [`PhysicalDisplay::edid`], and the core goes by it on every
 //! desktop: it finds a display moved to another port, and takes another one in the same
-//! port for a new one. Two monitors with one EDID differ by their paths.
+//! port for a new one, if it saved the first with that text. It saves a display without a
+//! readable EDID, or one of two connected with the same text, by the key alone: whatever
+//! of the model comes to that port next is taken for it. So are two units without a
+//! serial number, whose texts are the same. Two monitors with one EDID connected at once
+//! differ by their paths.
 //!
 //! The path has the monitor's hardware id in it, so it may be another one where Windows
 //! could not tell the monitor's model at first. That was not checked on a real PC.
@@ -89,7 +93,7 @@ pub struct Source {
 /// of the same desktop: each path (`sources`) starts at a monitor that is where the
 /// configuration has it, and each of `monitors` (name and place) is the start of a path,
 /// or of several where they show the same picture.
-pub fn same_desktop(sources: &[Source], monitors: &[(&str, (i32, i32))]) -> bool {
+fn same_desktop(sources: &[Source], monitors: &[(&str, (i32, i32))]) -> bool {
     let has_monitor = |s: &Source| {
         monitors.iter().any(|(name, place)| {
             s.name.as_deref() == Some(*name) && s.place.is_none_or(|at| at == *place)
@@ -97,6 +101,48 @@ pub fn same_desktop(sources: &[Source], monitors: &[(&str, (i32, i32))]) -> bool
     };
     let has_path = |name: &str| sources.iter().any(|s| s.name.as_deref() == Some(name));
     sources.iter().all(has_monitor) && monitors.iter().all(|(name, _)| has_path(name))
+}
+
+/// What one look at the desktop found, as far as its parts must agree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    /// Where the paths of the display configuration start.
+    pub sources: Vec<Source>,
+    /// The names and places of the monitors.
+    pub monitors: Vec<(String, (i32, i32))>,
+    /// Whether Windows knew every path and monitor to its end.
+    pub whole: bool,
+}
+
+/// What the looks at the desktop come to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    /// All its parts agree.
+    Settled,
+    /// They do not, and the same way twice in a row: that is how this desktop is. A
+    /// mirroring driver's invisible monitor, which `EnumDisplayMonitors` lists too, is
+    /// the start of no path, for one.
+    Odd(Look),
+    /// It changed between the looks.
+    Changing,
+}
+
+impl State {
+    /// After the look `now`, `before` being the one before it.
+    pub fn after(before: Option<&Look>, now: &Look) -> Self {
+        let monitors: Vec<(&str, (i32, i32))> = now
+            .monitors
+            .iter()
+            .map(|(name, place)| (name.as_str(), *place))
+            .collect();
+        if now.whole && same_desktop(&now.sources, &monitors) {
+            Self::Settled
+        } else if before == Some(now) {
+            Self::Odd(now.clone())
+        } else {
+            Self::Changing
+        }
+    }
 }
 
 /// The model in a device path or instance id, for the log (`DELA0EC`, `VEN_10DE&...`):
@@ -242,6 +288,11 @@ fn hash(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0x811c_9dc5, |hash, &b| {
         (hash ^ u32::from(b)).wrapping_mul(0x0100_0193)
     })
+}
+
+/// Whether these bytes are an EDID, as far as it is read here.
+pub fn is_edid(bytes: &[u8]) -> bool {
+    identity(bytes).is_some()
 }
 
 /// Reads an EDID's base block; none for what is not one.
@@ -534,6 +585,37 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_that_never_agrees_is_taken_at_the_second_look() {
+        let look = |monitors: &[(&str, i32)], whole| Look {
+            sources: vec![Source {
+                name: Some("1".into()),
+                place: Some((0, 0)),
+            }],
+            monitors: monitors
+                .iter()
+                .map(|&(name, x)| (name.into(), (x, 0)))
+                .collect(),
+            whole,
+        };
+        let good = look(&[("1", 0)], true);
+        assert_eq!(State::after(None, &good), State::Settled);
+        // An invisible monitor without a path, the same at the next look.
+        let odd = look(&[("1", 0), ("mirror", 0)], true);
+        assert_eq!(State::after(None, &odd), State::Changing);
+        assert_eq!(State::after(Some(&odd), &odd), State::Odd(odd.clone()));
+        // Another place, or one more monitor: it is changing still.
+        let moved = look(&[("1", 0), ("mirror", 1920)], true);
+        assert_eq!(State::after(Some(&odd), &moved), State::Changing);
+        assert_eq!(State::after(Some(&good), &odd), State::Changing);
+        // A path or monitor Windows no longer knew.
+        let part = look(&[("1", 0)], false);
+        assert_eq!(State::after(Some(&good), &part), State::Changing);
+        assert_eq!(State::after(Some(&part), &part), State::Odd(part.clone()));
+        // It agrees in the end, whatever was before.
+        assert_eq!(State::after(Some(&odd), &good), State::Settled);
+    }
+
+    #[test]
     fn the_log_names_a_model_without_a_serial_number() {
         assert_eq!(model_in(&path("DELA0EC", 1)), "DELA0EC");
         assert_eq!(model_in(r"DISPLAY\DELA0EC\5&2B9F7D1&0&UID1"), "DELA0EC");
@@ -570,6 +652,7 @@ mod tests {
         assert_eq!(identity(&dell(1, "1")[..127]), None);
         assert_eq!(identity(&[0; 128]), None);
         assert_eq!(identity(&[]), None);
+        assert!(is_edid(&dell(1, "1")) && !is_edid(&[0; 128]));
     }
 
     #[test]

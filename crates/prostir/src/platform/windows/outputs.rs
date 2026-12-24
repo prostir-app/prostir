@@ -49,7 +49,7 @@ use windows_sys::core::BOOL;
 
 use super::memory::{text, wide};
 use crate::platform::windows_displays::{
-    Desk, Seen, Source, Target, adapter_id, model_in, same_desktop,
+    Desk, Look, Seen, Source, State, Target, adapter_id, is_edid, model_in,
 };
 use crate::platform::windows_pixels::{Dpi, Output, Rect};
 use crate::screen::ScreenId;
@@ -62,45 +62,71 @@ const PAUSE: Duration = Duration::from_millis(50);
 /// The outputs that are on now; `made`: the monitors our driver said it made, by the
 /// adapter and target of its answer.
 pub fn desk(made: &HashMap<Target, ScreenId>) -> io::Result<Desk> {
-    let mut last = Vec::new();
-    for again in 0..TRIES {
-        if again > 0 {
-            std::thread::sleep(PAUSE);
+    let (mut seen, mut last) = look()?;
+    let mut state = State::after(None, &last);
+    for _ in 1..TRIES {
+        if state != State::Changing {
+            break;
         }
-        let (seen, settled) = look()?;
-        if settled {
-            return Ok(Desk::new(&seen, made));
-        }
-        last = seen;
+        std::thread::sleep(PAUSE);
+        let (seen_now, now) = look()?;
+        state = State::after(Some(&last), &now);
+        (seen, last) = (seen_now, now);
     }
-    warn!("the desktop keeps changing: some outputs may be missing or out of place");
-    Ok(Desk::new(&last, made))
+    say_if_new(state);
+    Ok(Desk::new(&seen, made))
 }
 
-/// The outputs that are on, and whether every call spoke of the same desktop.
-fn look() -> io::Result<(Vec<Seen>, bool)> {
+/// Warns of a desktop whose parts do not agree, once until that changes: it is looked at
+/// again and again.
+fn say_if_new(state: State) {
+    static LAST: Mutex<State> = Mutex::new(State::Settled);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if *last == state {
+        return;
+    }
+    match &state {
+        State::Settled => {}
+        State::Odd(look) => warn!(
+            "Windows lists {} paths to monitors and {} monitors that do not agree: some \
+             outputs may be missing or out of place",
+            look.sources.len(),
+            look.monitors.len()
+        ),
+        State::Changing => {
+            warn!("the desktop keeps changing: some outputs may be missing or out of place");
+        }
+    }
+    *last = state;
+}
+
+/// The outputs that are on, and what tells whether every call spoke of the same desktop.
+fn look() -> io::Result<(Vec<Seen>, Look)> {
     let (paths, modes) = active_paths()?;
     let (monitors, none_gone) = monitors()?;
     let sources: Vec<Source> = paths.iter().map(|p| source(p, &modes)).collect();
-    let places: Vec<(&str, (i32, i32))> = monitors
-        .iter()
-        .map(|m| (m.name.as_str(), (m.output.px.x, m.output.px.y)))
-        .collect();
     let seen: Vec<Seen> = paths
         .iter()
         .zip(&sources)
         .filter_map(|(path, source)| see(path, source.name.as_deref()?, &monitors))
         .collect();
-    let settled = none_gone && seen.len() == paths.len() && same_desktop(&sources, &places);
-    Ok((seen, settled))
+    let look = Look {
+        whole: none_gone && seen.len() == paths.len(),
+        sources,
+        monitors: monitors
+            .into_iter()
+            .map(|m| (m.name, (m.output.px.x, m.output.px.y)))
+            .collect(),
+    };
+    Ok((seen, look))
 }
 
 /// The source of `path`: its name and place.
 fn source(path: &DISPLAYCONFIG_PATH_INFO, modes: &[DISPLAYCONFIG_MODE_INFO]) -> Source {
     let info = &path.sourceInfo;
-    let name: Option<DISPLAYCONFIG_SOURCE_DEVICE_NAME> = ask(info.adapterId, info.id);
+    let name: Result<DISPLAYCONFIG_SOURCE_DEVICE_NAME, u32> = ask(info.adapterId, info.id);
     Source {
-        name: name.map(|n| text(&n.viewGdiDeviceName)),
+        name: name.ok().map(|n| text(&n.viewGdiDeviceName)),
         place: source_place(path, modes),
     }
 }
@@ -110,9 +136,16 @@ fn source(path: &DISPLAYCONFIG_PATH_INFO, modes: &[DISPLAYCONFIG_MODE_INFO]) -> 
 fn see(path: &DISPLAYCONFIG_PATH_INFO, name: &str, monitors: &[Monitor]) -> Option<Seen> {
     let target = &path.targetInfo;
     let monitor = monitors.iter().find(|m| m.name == name)?;
-    let device: DISPLAYCONFIG_TARGET_DEVICE_NAME = ask(target.adapterId, target.id)?;
+    let device: DISPLAYCONFIG_TARGET_DEVICE_NAME = ask(target.adapterId, target.id).ok()?;
     let device_path = text(&device.monitorDevicePath);
-    let adapter: Option<DISPLAYCONFIG_ADAPTER_NAME> = ask(target.adapterId, 0);
+    let name_of_monitor = text(&device.monitorFriendlyDeviceName);
+    let adapter = ask(target.adapterId, 0).map_err(|code| Unread {
+        what: "the adapter's name",
+        code,
+    });
+    let adapter: Option<DISPLAYCONFIG_ADAPTER_NAME> = or_said(&device_path, adapter);
+    // An output without a monitor has no path, and nothing to read.
+    let device = Some(device_path.as_str()).filter(|p| !p.is_empty());
     Some(Seen {
         target: Target {
             adapter: adapter_id(target.adapterId.LowPart, target.adapterId.HighPart),
@@ -123,10 +156,12 @@ fn see(path: &DISPLAYCONFIG_PATH_INFO, name: &str, monitors: &[Monitor]) -> Opti
             let path = text(&a.adapterDevicePath);
             or_said(&path, instance_id(&path))
         }),
-        edid: or_said(&device_path, instance_id(&device_path))
-            .and_then(|id| or_said(&device_path, edid(&id))),
+        edid: device.and_then(|path| {
+            let id = or_said(path, instance_id(path))?;
+            or_said(path, edid(&id))
+        }),
         path: device_path,
-        name: text(&device.monitorFriendlyDeviceName),
+        name: name_of_monitor,
         source: name.to_owned(),
         output: monitor.output,
         primary: monitor.primary,
@@ -229,9 +264,9 @@ unsafe impl Info for DISPLAYCONFIG_ADAPTER_NAME {
     const TYPE: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
 }
 
-/// What Windows says of the source or target `id` of `adapter`; none where it no longer
-/// has it.
-fn ask<T: Info>(adapter: LUID, id: u32) -> Option<T> {
+/// What Windows says of the source or target `id` of `adapter`; its code where it says
+/// nothing, as of one it no longer has.
+fn ask<T: Info>(adapter: LUID, id: u32) -> Result<T, u32> {
     const { assert!(size_of::<T>() >= size_of::<DISPLAYCONFIG_DEVICE_INFO_HEADER>()) };
     let mut info = T::default();
     let header = (&raw mut info).cast::<DISPLAYCONFIG_DEVICE_INFO_HEADER>();
@@ -247,7 +282,11 @@ fn ask<T: Info>(adapter: LUID, id: u32) -> Option<T> {
     // SAFETY: the pointer is to the whole of `info`, whose size and type the header
     // says; whatever the call writes there is valid (`Info`'s promise).
     let code = unsafe { DisplayConfigGetDeviceInfo(header) };
-    (code == 0).then_some(info)
+    if code == 0 {
+        Ok(info)
+    } else {
+        Err(code.cast_unsigned())
+    }
 }
 
 /// A monitor as the rest of Windows sees it.
@@ -334,13 +373,11 @@ struct Unread {
 }
 
 /// What was read of the device at `path`; what was not is said in the log, once for each
-/// model and reason, as the outputs are looked at again and again. An output without a
-/// monitor has no path, and nothing to say.
+/// model and reason, as the outputs are looked at again and again.
 fn or_said<T>(path: &str, read: Result<T, Unread>) -> Option<T> {
     static SAID: Mutex<BTreeSet<(String, Unread)>> = Mutex::new(BTreeSet::new());
     match read {
         Ok(it) => Some(it),
-        Err(_) if path.is_empty() => None,
         Err(e) => {
             let model = model_in(path);
             let line = format!("cannot read {} of {model}: code {}", e.what, e.code);
@@ -435,6 +472,11 @@ fn edid(instance: &str) -> Result<Vec<u8>, Unread> {
         return Err(Unread { what, code });
     }
     bytes.truncate(size as usize);
+    if !is_edid(&bytes) {
+        let what = "a valid EDID";
+        let code = CR_INVALID_DATA;
+        return Err(Unread { what, code });
+    }
     Ok(bytes)
 }
 
