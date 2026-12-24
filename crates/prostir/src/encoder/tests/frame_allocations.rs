@@ -23,25 +23,42 @@ use prostir_proto::packet::lane;
 
 use super::super::{Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input};
 use crate::alloc_count::Tally;
+use crate::frame_pool::BUFFERS;
 use crate::outbox::Lanes;
-use crate::outbox::frame_allocations::Rig;
+use crate::outbox::frame_allocations::{Rig, accounted, waiting};
 
 /// Frames before counting starts: the queues, the maps and the pool have grown.
 const WARM_UP: usize = 150;
 const COUNTED: usize = 300;
 
-/// Pictures of noise, so frames are of some size and of changing ones.
-fn pictures(width: usize, height: usize) -> Vec<gst::Buffer> {
+/// Every this many frames a keyframe is asked for.
+const KEYFRAME_EVERY: usize = 50;
+/// How long a frame is waited for before the encoder counts as stalled.
+const WAIT: Duration = Duration::from_secs(60);
+const WIDTH: usize = 320;
+const HEIGHT: usize = 240;
+
+/// Pictures of one noise, with other noise in a band of each (of another height in
+/// each): frames of some size and of changing ones, and most of a picture is that of the
+/// one before, so the encoder makes delta frames of them (x264 makes a keyframe of a
+/// picture that is all new).
+fn pictures() -> Vec<gst::Buffer> {
     let mut seed = 1u32;
-    (1..=8)
+    let mut noise = move |len: usize| -> Vec<u8> {
+        (0..len)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect()
+    };
+    let still = noise(WIDTH * HEIGHT * 3 / 2);
+    (0..8)
         .map(|n| {
-            let noise = (0..width * height * 3 / 2)
-                .map(|_| {
-                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    ((seed >> 24) * n / 8) as u8
-                })
-                .collect::<Vec<u8>>();
-            gst::Buffer::from_slice(noise)
+            let mut picture = still.clone();
+            let band = noise(WIDTH * (40 + 4 * n));
+            picture[..band.len()].copy_from_slice(&band);
+            gst::Buffer::from_slice(picture)
         })
         .collect()
 }
@@ -87,13 +104,13 @@ fn a_frame_takes_no_memory(sessions: u64) {
     let encoder = encoder(move |event| {
         let now = Tally::now();
         let frame = match &event {
-            EncoderEvent::Frame { data, .. } => Some(data.len()),
+            EncoderEvent::Frame { data, keyframe, .. } => Some((data.len(), *keyframe)),
             _ => None,
         };
         let asks = router.stream_event(&stream, event);
-        if let Some(len) = frame {
+        if let Some(frame) = frame {
             let before = last.lock().unwrap().replace(now);
-            let _ = said.try_send((before.map(|before| now.since(before)), len));
+            let _ = said.try_send((before.map(|before| now.since(before)), frame));
         }
         asks
     });
@@ -101,13 +118,16 @@ fn a_frame_takes_no_memory(sessions: u64) {
         return;
     };
     let src = source(&encoder);
-    let pictures = pictures(320, 240);
-    let (mut allocations, mut taken_bytes, mut bytes) = (0, 0, 0);
+    let pictures = pictures();
+    let (mut allocations, mut taken_bytes, mut bytes, mut keyframes) = (0, 0, 0, 0);
     for n in 0..WARM_UP + COUNTED {
+        if n % KEYFRAME_EVERY == 0 {
+            encoder.force_keyframe();
+        }
         src.push_buffer(pictures[n % pictures.len()].clone())
             .unwrap();
-        let (taken, len) = came
-            .recv_timeout(Duration::from_secs(60))
+        let (taken, (len, keyframe)) = came
+            .recv_timeout(WAIT)
             .expect("the encoder gives a frame for each picture");
         rig.write();
         if n >= WARM_UP {
@@ -115,22 +135,24 @@ fn a_frame_takes_no_memory(sessions: u64) {
             allocations += taken.allocations;
             taken_bytes += taken.bytes;
             bytes += len;
+            keyframes += usize::from(keyframe);
         }
     }
     println!(
         "the encoder's side, {sessions} session(s): {allocations} allocations and {taken_bytes} \
-         bytes in {COUNTED} frames of {} bytes on average",
+         bytes in {COUNTED} frames ({keyframes} keyframes) of {} bytes on average",
         bytes / COUNTED
     );
     assert!(
         bytes / COUNTED > 4096,
         "frames of a size worth counting: {bytes} bytes in {COUNTED}"
     );
-    for (session, (messages, _)) in rig.sent().into_iter().enumerate() {
-        assert!(
-            messages >= (WARM_UP + COUNTED) as u64,
-            "session {session} got every frame: {messages}"
-        );
+    assert!(
+        (1..=COUNTED / 10).contains(&keyframes),
+        "both kinds of frames, most of them deltas: {keyframes} keyframes in {COUNTED}"
+    );
+    for outbox in rig.outboxes() {
+        assert_eq!(accounted(outbox) as usize, WARM_UP + COUNTED);
     }
     // A buffer grows for a frame of a size not seen before (or one is let go of on a
     // machine that takes minutes), so a few are let be; one for every frame is not.
@@ -166,6 +188,13 @@ fn a_frame_in_pieces_is_copied_whole() {
     assert_eq!(Tally::now().since(before).allocations, 0);
     assert_eq!(buffer.n_memory(), 3, "left as it was");
     assert_eq!(to, [&[1u8, 2][..], &[3; 5000], &[4]].concat());
+}
+
+/// The hash of a frame's data. [`Stuck`] makes the same from its packets, one by one.
+fn hash_of(data: &[u8]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    hash.write(data);
+    hash.finish()
 }
 
 /// The socket of a headset that reads nothing: its writer stands in the middle of the
@@ -221,27 +250,25 @@ impl RecordSender for Stuck {
     }
 }
 
-/// A headset that reads nothing stalls neither the encoder nor the other headset, though
-/// it holds more frames than the encoder's pool keeps: a frame comes for every picture
-/// and the other gets each. Nor is what it holds written over: once it reads, it gets
-/// frames as the encoder made them, the one its writer stood in the middle of first.
+/// A headset that reads nothing does not stall the encoder, though it holds more frames
+/// than the encoder's pool keeps: a frame comes for every picture, and each is given to
+/// the other headset. Nor is what it holds written over: the frames that wait are as
+/// the encoder made them, and so is the one its writer stood in the middle of, once the
+/// headset reads again.
 ///
-/// Only that a frame comes at all is waited for (a minute at most), never how soon.
+/// No outcome depends on how fast the machine is, unless a frame takes longer than
+/// [`WAIT`]. The outbox drops a delta frame it held for over 120 ms, so on a slow machine
+/// the other headset may not be sent every frame, and the stuck one is sent few or none
+/// after the first: which ones is not looked at, only that each is accounted for.
 #[test]
 fn a_stuck_headset_does_not_stall_the_encoder() {
     const PICTURES: usize = 200;
-    const WAIT: Duration = Duration::from_secs(60);
     let mut rig = Rig::new(2);
     let (router, stream) = (Arc::clone(&rig.router), Arc::clone(&rig.stream));
     let (said, came) = mpsc::channel();
     let encoder = encoder(move |event| {
         let made = match &event {
-            EncoderEvent::Frame { data, .. } => {
-                let mut hash = DefaultHasher::new();
-                // In one piece here, packet by packet at the socket: the same hash.
-                hash.write(data);
-                Some(hash.finish())
-            }
+            EncoderEvent::Frame { data, keyframe, .. } => Some((hash_of(data), *keyframe)),
             _ => None,
         };
         let asks = router.stream_event(&stream, event);
@@ -274,15 +301,18 @@ fn a_stuck_headset_does_not_stall_the_encoder() {
         })
     };
     let src = source(&encoder);
-    let pictures = pictures(320, 240);
-    let mut made = Vec::new();
+    let pictures = pictures();
+    let (mut made, mut last_keyframe) = (Vec::new(), 0);
     for n in 0..PICTURES {
         src.push_buffer(pictures[n % pictures.len()].clone())
             .unwrap();
-        made.push(
-            came.recv_timeout(WAIT)
-                .expect("a frame for each picture, whatever the other headset reads"),
-        );
+        let (hash, keyframe) = came
+            .recv_timeout(WAIT)
+            .expect("a frame for each picture, whatever the other headset reads");
+        made.push(hash);
+        if keyframe {
+            last_keyframe = n;
+        }
         rig.write();
         if n == 0 {
             stood
@@ -291,8 +321,17 @@ fn a_stuck_headset_does_not_stall_the_encoder() {
         }
     }
     assert!(got.try_recv().is_err(), "it stood all the while");
-    let (messages, _) = rig.sent()[0];
-    assert!(messages >= PICTURES as u64, "the other got every frame");
+    for other in rig.outboxes() {
+        assert_eq!(accounted(other) as usize, PICTURES, "given every frame");
+    }
+    // A keyframe replaces the frames that wait: all since the last one do.
+    let held: Vec<u64> = waiting(&outbox).iter().map(|data| hash_of(data)).collect();
+    assert!(
+        held.len() > BUFFERS,
+        "{} frames wait, the last keyframe was frame {last_keyframe}",
+        held.len()
+    );
+    assert_eq!(held, made[last_keyframe.max(1)..], "as they were made");
     drop(read);
     // The first frame, and then those the outbox still thinks worth sending.
     assert_eq!(got.recv_timeout(WAIT), Ok(made[0]), "whole, as it was made");

@@ -54,7 +54,7 @@ use prostir_proto::packet::FRAGMENT;
 use prostir_proto::state::{Decoder, Gen, HeadsetCaps};
 use prostir_proto::{AUDIO_CHANNELS, AUDIO_RATE, Codec, HostMsg};
 
-use super::{Lanes, Outbox};
+use super::{Item, Lanes, Outbox};
 use crate::alloc_count::Tally;
 use crate::encoder::{EncoderEvent, FrameTiming};
 use crate::events::SessionId;
@@ -79,6 +79,9 @@ const KEYFRAME_EVERY: usize = 60;
 const SHOWN_EVERY: usize = 12;
 /// A slice of 10 ms of the PC's sound: 16-bit samples of both channels.
 const SLICE: usize = AUDIO_RATE as usize / 100 * 2 * AUDIO_CHANNELS as usize;
+
+/// Bytes of a frame's message before its data: the message's header, then its fields.
+const FRAME_FIELDS: usize = 26;
 
 /// Flag of a packet's first byte: its last packet of a message (`prostir_proto::packet`).
 const LAST: u8 = 2;
@@ -267,13 +270,54 @@ impl Rig {
         self.sessions.pop().expect("a session is left").outbox
     }
 
+    /// Every session's outbox.
+    pub(crate) fn outboxes(&self) -> impl Iterator<Item = &Arc<Outbox>> {
+        self.sessions.iter().map(|s| &s.outbox)
+    }
+
     /// What the sockets got so far: messages and bytes, for each session.
-    pub(crate) fn sent(&self) -> Vec<(u64, u64)> {
+    fn sent(&self) -> Vec<(u64, u64)> {
         self.sessions
             .iter()
             .map(|s| (s.socket.messages, s.socket.bytes))
             .collect()
     }
+}
+
+/// The data of each frame that waits in `outbox`, in order.
+pub(crate) fn waiting(outbox: &Outbox) -> Vec<Vec<u8>> {
+    let s = outbox.lock();
+    s.streams
+        .values()
+        .flat_map(|q| &q.items)
+        .filter_map(|item| match item {
+            Item::Frame(f) => {
+                let mut bytes = Vec::new();
+                f.msg.write_to(&mut bytes).expect("a `Vec` takes all");
+                Some(bytes.split_off(FRAME_FIELDS))
+            }
+            Item::Announce { .. } => None,
+        })
+        .collect()
+}
+
+/// How many frames of its streams `outbox` was given, whatever became of them: sent,
+/// dropped, or not queued as its headset waited for a keyframe. Those still waiting
+/// are not among them.
+pub(crate) fn accounted(outbox: &Outbox) -> u32 {
+    let s = outbox.lock();
+    let done: u32 = s
+        .stats
+        .video
+        .values()
+        .map(|v| v.frames + v.dropped.total())
+        .sum();
+    done + s
+        .deliveries
+        .streams
+        .values()
+        .map(|d| d.skipped)
+        .sum::<u32>()
 }
 
 /// What a run took and sent.
@@ -480,8 +524,8 @@ fn push_video(rig: &mut Rig, retable: bool) {
     assert_eq!(copied, 0, "every session sends the encoder's own bytes");
     // What encryption copies into its records: the frame once, and the few bytes of the
     // headers of the message (26) and of each packet (2).
-    let packets = (FRAME + 26).div_ceil(FRAGMENT);
-    let once = COUNTED * (FRAME + 26 + 2 * packets);
+    let packets = (FRAME + FRAME_FIELDS).div_ceil(FRAGMENT);
+    let once = COUNTED * (FRAME + FRAME_FIELDS + 2 * packets);
     assert!(
         sent.iter().all(|&(_, bytes)| bytes == once as u64),
         "{sent:?}"
