@@ -186,7 +186,7 @@ fn a_frame_in_pieces_is_copied_whole() {
     }
     let mut to = Vec::with_capacity(buffer.size());
     let before = Tally::now();
-    super::super::copy_out(&buffer, &mut to).unwrap();
+    super::super::gst_backend::copy_out(&buffer, &mut to).unwrap();
     assert_eq!(Tally::now().since(before).allocations, 0);
     assert_eq!(buffer.n_memory(), 3, "left as it was");
     assert_eq!(to, [&[1u8, 2][..], &[3; 5000], &[4]].concat());
