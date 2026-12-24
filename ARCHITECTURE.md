@@ -67,15 +67,18 @@ local API.
    Windows the card's own encoder takes D3D11 textures), from the encoders `probe.rs`
    found to work, with one CUDA context or D3D11 device per card (`encoder::gpu`). An
    encoder that does not open moves that output alone to the next encoder
-   (`EncoderEvent::Unopened`). The appsink's callback copies each encoded frame out of
-   GStreamer's memory once, into a buffer of the encoder's own pool (`frame_pool.rs`),
-   and gives GStreamer's back at once, so a slow headset can never keep a buffer an
-   encoder needs. Mapping GStreamer's buffer and holding it instead would save no copy
-   with VA-API: its H.264 and H.265 come from the parser in two pieces, which mapping
-   joins in new memory (seen with Intel's, GStreamer 1.28). The buffer is free again
-   once the last session sent or dropped the frame (`FrameBytes`, a reference count). A
-   pool with no free buffer gives new memory and never waits; it is bounded, and lets
-   go of a buffer (a keyframe's) not used for 10 s.
+   (`EncoderEvent::Unopened`). `Encoder::start` is five steps in a fixed order: `build`
+   makes the pipeline, `attach_probes` watches the frames going in, `attach_sink` takes
+   the encoded ones, `watch_bus` starts the thread that reads the bus, and only then
+   `play` starts it, so nothing a pipeline says or makes is missed. The appsink's
+   callback copies each encoded frame out of GStreamer's memory once, into a buffer of
+   the encoder's own pool (`frame_pool.rs`), and gives GStreamer's back at once, so a
+   slow headset can never keep a buffer an encoder needs. Mapping GStreamer's buffer and
+   holding it instead would save no copy with VA-API: its H.264 and H.265 come from the
+   parser in two pieces, which mapping joins in new memory (seen with Intel's, GStreamer
+   1.28). The buffer is free again once the last session sent or dropped the frame
+   (`FrameBytes`, a reference count). A pool with no free buffer gives new memory and
+   never waits; it is bounded, and lets go of a buffer (a keyframe's) not used for 10 s.
 4. **The router.** Each encoded access unit goes, on the encoder's thread, through the
    routes the control loop published (`router`). A stream is encoded once and fans out
    to every session; what each headset has of it (announced, frame numbers, waiting for
@@ -526,12 +529,14 @@ is told in their language.
   aside unread and never overwritten (`persist::LoadError::Newer`).
 - **A hung external tool.** Other programs run through `platform::process::run` with a
   time limit. Encoder starts and stops run on a thread of their own and are left behind
-  after their limit (`worker/timed.rs`). Encoder probes have `PROBE_TIMEOUT` each and
-  count as failed when they hang. A desktop call with no limit shows in the worker's
-  step, which the control loop watches (`worker/watch.rs`): after `STUCK` (15 s) the
-  desktop is "not responding" (tray, log, local API, headsets); after `GIVE_UP` (2 min)
-  the program ends so whoever started it starts it again. The control loop itself never
-  waits for the desktop, an encoder, `pactl` or the headset.
+  after their limit (`worker/timed.rs`). An encoder's bus thread sleeps with no time
+  limit, so whoever stops it wakes it, once more after the pipeline stopped: stopping
+  throws away what the bus holds, an earlier wake-up too. Encoder probes have
+  `PROBE_TIMEOUT` each and count as failed when they hang. A desktop call with no limit
+  shows in the worker's step, which the control loop watches (`worker/watch.rs`): after
+  `STUCK` (15 s) the desktop is "not responding" (tray, log, local API, headsets); after
+  `GIVE_UP` (2 min) the program ends so whoever started it starts it again. The control
+  loop itself never waits for the desktop, an encoder, `pactl` or the headset.
 - **A headset that floods the PC.** What a session's reader hands the control loop
   waits within the session's quota (`events::Quota`); past it the reader stops reading,
   TCP holds the rest back and the headset sees its own congestion (its pings go

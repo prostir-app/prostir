@@ -590,6 +590,9 @@
   makes that monitor's stream again, as after an encoder error, and a search for
   encoders that crashed, or that no thread could be made for, leaves an empty list of
   encoders instead of a hang.
+- A monitor's encoder always stops. About one stop in hundreds hung until its time
+  limit, when the thread that reads the encoder's messages woke too late and its
+  wake-up was thrown away with the rest; the thread then stayed until Prostir quit.
 - When the system starts the PC app (the headset connecting, a Quest plugged in), each
   line of its log in the journal has its own priority, so `journalctl -p warning` shows
   the warnings and errors and nothing else.

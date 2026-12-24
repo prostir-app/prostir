@@ -9,9 +9,8 @@
 //! that does not open goes on to the next one for that output only: `Displays` hears
 //! of it as [`EncoderEvent::Unopened`] and learns the encoder's session limit from it.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -1110,10 +1109,17 @@ impl Encoder {
                 // Sleeps until a message comes: dropping the encoder posts one.
                 while !stop.load(Ordering::Relaxed) {
                     let Some(msg) = bus.timed_pop(gst::ClockTime::NONE) else {
-                        // The bus is flushing while the pipeline restarts: no message
-                        // can come, so not a loop on the spot.
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        continue;
+                        // Not a bus that flushes as the pipeline restarts: GStreamer goes
+                        // on waiting through that. Without a time limit it gives nothing
+                        // only when it cannot wait on this bus at all, and asking again
+                        // would turn on the spot: the owner makes the encoder again.
+                        if !stop.load(Ordering::Relaxed) {
+                            error!("encoder for {node}: its bus cannot be read");
+                            on_event(EncoderEvent::Failed(
+                                "the encoder's bus cannot be read".to_owned(),
+                            ));
+                        }
+                        break;
                     };
                     match msg.view() {
                         gst::MessageView::Error(e) => {
@@ -1205,7 +1211,7 @@ impl Encoder {
                     .gate
                     .came
                     .wait_timeout_while(state, SOURCE_SAYS, |s| s.1.is_none())
-                    .unwrap()
+                    .unwrap_or_else(PoisonError::into_inner)
                     .0;
             }
             state.0 = true;
@@ -1229,6 +1235,15 @@ impl Encoder {
             );
         }
         Ok(())
+    }
+
+    /// Wakes the bus thread, which then sees `stop`.
+    fn wake_bus_thread(&self) {
+        if let Some(bus) = self.pipeline.bus() {
+            let _ = bus.post(gst::message::Application::new(gst::Structure::new_empty(
+                "prostir-stop",
+            )));
+        }
     }
 
     /// The encoder it runs, to count sessions by.
@@ -1611,12 +1626,7 @@ fn request_keyframe(sink: &gst_app::AppSink, pause: &Pause) {
 impl Drop for Encoder {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        // Wakes the bus thread, which then sees `stop`.
-        if let Some(bus) = self.pipeline.bus() {
-            let _ = bus.post(gst::message::Application::new(gst::Structure::new_empty(
-                "prostir-stop",
-            )));
-        }
+        self.wake_bus_thread();
         // A source whose stream failed may take long to stop (`pipewiresrc` of
         // gst-plugin-pipewire 1.6 waited up to 30 s for a format that never came,
         // `wait_negotiated`): stopped on a thread of its own, holding nobody up; the graphics devices go
@@ -1639,6 +1649,14 @@ impl Drop for Encoder {
             // No thread: stopped here, the devices after it (the fields drop later).
             _ => {
                 let _ = self.pipeline.set_state(gst::State::Null);
+                // Stopped, the pipeline threw away what the bus held, the wake-up too
+                // when the thread had not taken it yet, and lets nothing in any more:
+                // without another the thread, and this join, would wait for ever. (A
+                // source that failed ended the thread by itself.)
+                if let Some(bus) = self.pipeline.bus() {
+                    bus.set_flushing(false);
+                }
+                self.wake_bus_thread();
             }
         }
         if let Some(t) = self.bus_thread.take() {
@@ -1876,6 +1894,7 @@ mod tests {
     use gstreamer as gst;
     use gstreamer::prelude::*;
 
+    mod bus_resets;
     mod descriptions;
     mod frame_allocations;
 
