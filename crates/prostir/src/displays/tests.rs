@@ -130,6 +130,89 @@ fn displays_of_the_pc_are_known_by_edid_else_by_connector() {
     assert_eq!(unique_edid(&says[0], &says), Some("SAM 9"));
 }
 
+/// The same on Windows, with the keys and texts its outputs get there: the number a
+/// display keeps is what its place and whether it is shown hang on.
+#[test]
+fn displays_of_a_windows_pc_keep_their_numbers() {
+    use std::collections::HashMap;
+
+    use crate::platform::AdapterId;
+    use crate::platform::windows_displays::{Desk, Seen, Target};
+    use crate::platform::windows_pixels::{Dpi, Output, Rect};
+
+    // The monitor on `port`, a Dell (`DEL`, A0EC) with this serial number in its EDID,
+    // or with an EDID that cannot be read.
+    let monitor = |port: u32, serial: Option<u32>| Seen {
+        target: Target {
+            adapter: AdapterId(1),
+            id: port,
+        },
+        technology: 10,
+        adapter: Some(r"PCI\VEN_10DE&DEV_2684\4&2283F625&0&0019".into()),
+        path: format!(r"\\?\DISPLAY#DELA0EC#5&2b9f7d1&0&UID{port}#{{e6f07b5f}}"),
+        name: "DELL U2720Q".into(),
+        source: r"\\.\DISPLAY1".into(),
+        edid: serial.map(|serial| {
+            let mut edid = vec![0, 255, 255, 255, 255, 255, 255, 0, 0x10, 0xAC, 0xEC, 0xA0];
+            edid.extend(serial.to_le_bytes());
+            edid.resize(128, 0);
+            edid
+        }),
+        output: Output {
+            px: Rect {
+                x: 0,
+                y: 0,
+                w: 3840,
+                h: 2160,
+            },
+            dpi: Dpi::NORMAL,
+        },
+        primary: false,
+    };
+    let list = |seen: &[Seen]| Desk::new(seen, &HashMap::new()).physical();
+    // What is saved of the displays `seen`, numbered from 100, as `found_physical` does.
+    let saved = |seen: &[PhysicalDisplay]| -> Vec<(ScreenId, PhysicalKey)> {
+        let key = |d: &PhysicalDisplay| PhysicalKey {
+            edid: unique_edid(d, seen).map(Into::into),
+            connector: d.key.to_string(),
+        };
+        (100..)
+            .map(ScreenId::saved)
+            .zip(seen.iter().map(key))
+            .collect()
+    };
+    let first = Some(ScreenId::saved(100));
+
+    // Its EDID can be read only later.
+    let silent = saved(&list(&[monitor(1, None)]));
+    let now = list(&[monitor(1, Some(7))]);
+    assert_eq!(match_physical(&silent, &now), [first]);
+    assert!(unique_edid(&now[0], &now).is_some(), "kept from now on");
+    // Another one of the model in the same port.
+    let known = saved(&now);
+    assert_eq!(
+        match_physical(&known, &list(&[monitor(1, Some(8))])),
+        [None]
+    );
+    // The same one in another port.
+    let moved = list(&[monitor(2, Some(7))]);
+    assert_ne!(moved[0].key, now[0].key);
+    assert_eq!(match_physical(&known, &moved), [first]);
+    // Twins, listed in either order, with nothing but their ports to tell them by.
+    let twins = [monitor(1, Some(7)), monitor(2, Some(7))];
+    let known = saved(&list(&twins));
+    let [a, b] = twins;
+    let again = list(&[b, a]);
+    let found = match_physical(&known, &again);
+    for (display, id) in again.iter().zip(found) {
+        let (was, _) = known
+            .iter()
+            .find(|(_, k)| k.connector == display.key.as_str())
+            .unwrap();
+        assert_eq!(id, Some(*was));
+    }
+}
+
 /// Of the displays of the PC not connected, the 8 seen last stay; the others
 /// (the oldest, and those never dated) are forgotten.
 #[test]

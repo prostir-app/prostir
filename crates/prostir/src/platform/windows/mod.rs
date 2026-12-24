@@ -1,11 +1,13 @@
 //! Windows. The system part is there: places of files (`system.rs`), the lock of the one
 //! Prostir (`lock.rs`), autostart, a start apart from the console, what asks to quit
-//! (`quit.rs`), the PC's name, addresses and Wi-Fi (`network.rs`). The rest has every
-//! name the core uses, with the signature Linux's has (see `platform/mod.rs`), and does
-//! nothing yet: the desktop says it is not supported, the sound, the tray and the
-//! dialogs are absent, the local API has no transport, and the sockets' watcher does not
-//! run. So `prostir serve` says that it does not run on Windows yet and ends before it
-//! takes anything (`sockets::take`). What each part will be is in `design/windows.md`.
+//! (`quit.rs`), the PC's name, addresses and Wi-Fi (`network.rs`). Of the desktop only
+//! reading its outputs is there (`outputs.rs`, `displays.rs`, `pixels.rs`), which nothing
+//! uses yet. The rest has every name the core uses, with the signature Linux's has (see
+//! `platform/mod.rs`), and does nothing yet: the desktop says it is not supported, the
+//! sound, the tray and the dialogs are absent, the local API has no transport, and the
+//! sockets' watcher does not run. So `prostir serve` says that it does not run on
+//! Windows yet and ends before it takes anything (`sockets::take`). What each part will
+//! be is in `design/windows.md`.
 
 mod audio;
 pub mod autostart;
@@ -13,6 +15,11 @@ pub mod local_api;
 mod lock;
 mod memory;
 pub(super) mod network;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "for the desktop, which does not connect yet")
+)]
+mod outputs;
 mod quit;
 mod sockets;
 mod system;

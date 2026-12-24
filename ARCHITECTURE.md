@@ -321,9 +321,10 @@ notifications, the local API's transport and the sockets' watcher are not in the
 yet: each OS's module exports them with the same names (Linux's local API and watcher
 are declared in `platform/mod.rs`). What is POSIX and not Linux
 (signals, locks, processes) lives in `platform/posix`. The rules of the Windows part
-(names, which adapters count, what asks to quit) are files of `platform/windows` without
-system calls, declared in `platform/mod.rs` so that their tests run on every system. `platform/fake/` is the smallest
-complete platform, built with the `fake-desktop` feature for the end-to-end tests.
+(names, which adapters count, what asks to quit, which output is which, pixels) are
+files of `platform/windows` without system calls, declared in `platform/mod.rs` so that
+their tests run on every system. `platform/fake/` is the smallest complete platform,
+built with the `fake-desktop` feature for the end-to-end tests.
 
 **Processes.** `prostir` opens the window; `prostir serve` is the service; when no
 headset needs it, the sockets wait with systemd's `prostir.socket` or the platform's
@@ -395,7 +396,8 @@ the pixels-per-degree table only).
   `OutputKey`. The headset has the same idea in `caps::Caps`, and the protocol in
   `HostCaps` and `HeadsetCaps`.
 - **One unit across the contract**: logical pixels. A desktop that works in pixels
-  converts inside its own module.
+  converts inside its own module (on Windows `windows/pixels.rs`, which also says what
+  a logical desktop is where the monitors' scales differ).
 - **The core never asks which desktop it is**, and never sees a desktop's own names for
   outputs.
 - **Picking**: `platform::linux::desktop::connect` asks each backend of a registry
