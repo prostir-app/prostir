@@ -148,8 +148,8 @@ pub fn input_for(node: u32, refresh: u32) -> Input {
     Input {
         // Caps are set by the feed once KWin chose a format; on a still screen KWin
         // sends nothing and the feed sends the last frame again every 750 ms (see
-        // `KEEPALIVE_MS`). One frame waits in it at most, a newer one taking its
-        // place: the encoder lagging holds few of KWin's buffers.
+        // `KEEPALIVE_MS`). One frame waits in the `appsrc` at most, a newer one taking
+        // its place: the encoder lagging holds few of KWin's buffers.
         source: SourceSpec::Pushed { max_waiting: 1 },
         label: format!("node {node}"),
         frame_rate: Some(frame_rate(refresh)),

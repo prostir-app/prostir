@@ -56,10 +56,12 @@ impl SourceSpec {
 /// off: first where the text is split into elements and properties, then where the
 /// property's string is made. So GStreamer writes the string for its second reading
 /// (which leaves a plain name as it is), and what it had to quote is quoted once more
-/// for the first.
+/// for the first. A text with a NUL is an error: GStreamer's strings end there (glib
+/// panics on one in a debug build, and cuts the text short in a release build).
 #[cfg(any(test, feature = "fake-desktop"))]
 fn value(text: &str) -> Result<String> {
     use gstreamer::prelude::*;
+    anyhow::ensure!(!text.contains('\0'), "a NUL in the name {text:?}");
     let written = text.to_value().serialize()?;
     if written == text && !text.is_empty() {
         return Ok(text.to_owned());
@@ -210,6 +212,18 @@ mod tests {
             let (is, elements) = read(&described);
             assert_eq!(is.as_deref(), Some(text.as_str()), "{described}");
             assert_eq!(elements.len(), 2, "{described}");
+        }
+    }
+
+    /// GStreamer's strings end at a NUL, so a name with one cannot be written: it is an
+    /// error, neither a panic nor a shorter name.
+    #[test]
+    fn a_name_with_a_nul_is_refused() {
+        gst::init().unwrap();
+        for name in ["\0", "Prostir-1\0", "a\0b"] {
+            assert!(value(name).is_err(), "{name:?}");
+            let screen = SourceSpec::FakeScreen { name: name.into() };
+            assert!(screen.elements().is_err(), "{name:?}");
         }
     }
 
