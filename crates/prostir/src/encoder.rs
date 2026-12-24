@@ -1798,6 +1798,7 @@ mod tests {
     use gstreamer as gst;
     use gstreamer::prelude::*;
 
+    mod descriptions;
     mod frame_allocations;
 
     /// A source that fails as the encoder starts (a file that is not there here;
