@@ -39,6 +39,7 @@ pub use probe::{Next, catalog, probe_timeout, settle, start_probing};
 
 use crate::frame_pool::FramePool;
 use crate::i18n::t;
+use crate::locks::lock;
 use crate::platform::AdapterId;
 
 impl Backend {
@@ -973,7 +974,7 @@ impl Encoder {
                             u32::try_from(s.get::<i32>("height").ok()?).ok()?,
                         ))
                     });
-                    let mut tuning = tuning.lock().unwrap();
+                    let mut tuning = lock(&tuning);
                     tuning.size = size;
                     if let Some(enc) = enc.as_ref().and_then(gst::glib::WeakRef::upgrade) {
                         let (w, h) = size.unwrap_or_default();
@@ -996,7 +997,7 @@ impl Encoder {
                     .buffer()
                     .filter(|b| b.n_memory() > 0)
                     .map_or(0, |b| b.peek_memory(0).as_ptr() as usize);
-                probe.lock().unwrap().entered(memory);
+                lock(&probe).entered(memory);
                 gst::PadProbeReturn::Ok
             });
         }
@@ -1037,11 +1038,11 @@ impl Encoder {
                             s.get::<i32>("height").ok()? as u32,
                         ))
                     }) {
-                        let mut last = last_size.lock().unwrap();
+                        let mut last = lock(&last_size);
                         if *last != info {
                             *last = info;
                             let (kbps, sharpens) = {
-                                let tuned = tuned.lock().unwrap();
+                                let tuned = lock(&tuned);
                                 (tuned.kbps, tuned.sharpens())
                             };
                             if on_event(EncoderEvent::Size {
@@ -1057,7 +1058,7 @@ impl Encoder {
                     let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
                     let keyframe = !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT);
                     let pts_us = buffer.pts().map_or(0, gst::ClockTime::useconds);
-                    let timing = probe.lock().unwrap().left(&node);
+                    let timing = lock(&probe).left(&node);
                     let data = pool
                         .fill(buffer.size(), Instant::now(), |to| copy_out(buffer, to))
                         .map_err(|_| gst::FlowError::Error)?;
@@ -1128,7 +1129,7 @@ impl Encoder {
                                     .is_some_and(|e| e.sink_pads().is_empty());
                             if by_source {
                                 gate.failed.store(true, Ordering::Relaxed);
-                                let mut state = gate.state.lock().unwrap();
+                                let mut state = lock(&gate.state);
                                 if !state.0 {
                                     warn!("encoder for {node}: its source failed: {text}");
                                     state.1 = Some(text);
@@ -1198,7 +1199,7 @@ impl Encoder {
         // A source that failed is its own failure, at once (the encoder is dropped
         // without waiting for it to stop: see `Drop`).
         let failed = {
-            let mut state = self.gate.state.lock().unwrap();
+            let mut state = lock(&self.gate.state);
             if started.is_err() && state.1.is_none() {
                 state = self
                     .gate

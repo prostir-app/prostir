@@ -61,6 +61,16 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+/// Takes a mutex that has no level of its own, a poisoned one too: a section under such a
+/// lock is to leave what it guards usable wherever it panics. Most assign whole values.
+/// Two of an encoder's do more: a new size is kept before the owner is told of it under
+/// the lock (`last_size`), so a panic there never tells it again; and a tuning cut short
+/// (`Tuning::apply`) may note a bitrate or preset its encoder did not take, until the
+/// next change.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Where a lock stands in the order: a thread holding one takes only larger ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
