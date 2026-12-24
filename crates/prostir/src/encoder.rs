@@ -10,8 +10,8 @@
 //! of it as [`EncoderEvent::Unopened`] and learns the encoder's session limit from it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::thread::{JoinHandle, ThreadId};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -42,6 +42,7 @@ pub use probe::{Next, catalog, probe_timeout, settle, start_probing};
 pub use source::FAKE_SCREEN;
 pub use source::SourceSpec;
 
+use crate::locks::lock;
 use crate::platform::AdapterId;
 use gst_backend::{Shared, SourceGate, request_keyframe};
 
@@ -415,7 +416,7 @@ pub struct Encoder {
     /// drop after `Drop::drop` and in this order).
     devices: gpu::Lease,
     /// How it is tuned for the size of its picture.
-    tuning: Arc<Mutex<Tuning>>,
+    tuning: Arc<Tuner>,
     /// A fake hardware encoder that opened, counted until dropped.
     #[cfg(feature = "fake-desktop")]
     fake_open: bool,
@@ -493,23 +494,99 @@ impl Tuning {
         }
     }
 
-    /// Tunes `enc` to what `self` says now. Whether that changed the preset (a VA-API
-    /// encoder makes a keyframe of its own only for another bitrate), and the
-    /// bitrate.
-    fn apply(&mut self, enc: &gst::Element) -> (bool, Option<u32>) {
+    /// What its encoder is to change to be as `self` says now; from here on that counts
+    /// as what the encoder has. Only VA-API has the presets, so no other is told of one.
+    fn retune(&mut self) -> Retune {
         let kbps = self.kbps_for_size();
-        let rate = (kbps != self.kbps).then(|| {
+        let kbps = (kbps != self.kbps).then(|| {
             self.kbps = kbps;
-            enc.set_property("bitrate", kbps);
             kbps
         });
         let target_usage = self.preset();
-        if target_usage == self.target_usage || enc.find_property("target-usage").is_none() {
-            return (false, rate);
+        let sharp = (self.va && target_usage != self.target_usage).then(|| {
+            self.target_usage = target_usage;
+            self.sharpens()
+        });
+        Retune { kbps, sharp }
+    }
+}
+
+/// What an encoder is to change while it runs; what stays as it is is left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Retune {
+    /// Its bitrate, kbit/s: changed before the preset.
+    kbps: Option<u32>,
+    /// The slower, clearer preset, or the faster one. A VA-API encoder makes a keyframe
+    /// of its own for another bitrate, not for another preset.
+    sharp: Option<bool>,
+}
+
+/// An encoder's [`Tuning`], changed from several threads (the worker's, the control
+/// loop's, the one its frames come on): whichever decided last is also the last one the
+/// encoder was told.
+///
+/// Two locks do that. `applying` is held from a decision until the encoder has it.
+/// `now` is held only for a look or a change and never while the encoder is told, so an
+/// encoder that hands out a frame or a size as it is told (which looks at `now`) does not
+/// wait for itself. One that even says a new format then, on the same thread, only
+/// leaves the size in `now`: the change under way looks once more before it ends.
+#[derive(Debug)]
+struct Tuner {
+    now: Mutex<Tuning>,
+    applying: Mutex<()>,
+    /// The thread that holds `applying`.
+    by: Mutex<Option<ThreadId>>,
+}
+
+/// Clears the thread that applies a change as it ends, also when it panics.
+struct Applied<'a>(&'a Mutex<Option<ThreadId>>);
+
+impl Drop for Applied<'_> {
+    fn drop(&mut self) {
+        *lock(self.0) = None;
+    }
+}
+
+impl Tuner {
+    fn new(cfg: &EncoderConfig) -> Self {
+        Self {
+            now: Mutex::new(Tuning::new(cfg)),
+            applying: Mutex::default(),
+            by: Mutex::default(),
         }
-        self.target_usage = target_usage;
-        enc.set_property("target-usage", target_usage);
-        (true, rate)
+    }
+
+    /// What the encoder is tuned to now.
+    fn now(&self) -> MutexGuard<'_, Tuning> {
+        lock(&self.now)
+    }
+
+    /// Changes the tuning with `change`, and tells the encoder with `apply` what that
+    /// changes for it, if anything. What `change` returned, and all the encoder was told
+    /// (nothing when `apply` itself led here: the outer call tells it).
+    fn change<R>(
+        &self,
+        change: impl FnOnce(&mut Tuning) -> R,
+        apply: impl Fn(Retune),
+    ) -> (R, Retune) {
+        let me = std::thread::current().id();
+        if *lock(&self.by) == Some(me) {
+            return (change(&mut self.now()), Retune::default());
+        }
+        let _order = lock(&self.applying);
+        *lock(&self.by) = Some(me);
+        let _applied = Applied(&self.by);
+        let result = change(&mut self.now());
+        let mut told = Retune::default();
+        loop {
+            let to = self.now().retune();
+            if to == Retune::default() {
+                return (result, told);
+            }
+            told.kbps = to.kbps.or(told.kbps);
+            told.sharp = to.sharp.or(told.sharp);
+            apply(to);
+        }
     }
 }
 
@@ -900,35 +977,40 @@ impl Encoder {
     /// picture of 2560x1440 or more where another (see [`EncoderConfig::large_kbps`]).
     /// Returns the one it encodes at now.
     pub fn set_bitrate(&self, kbps: u32, large_kbps: Option<u32>) -> u32 {
-        let mut tuning = self.tuning.lock().unwrap();
-        tuning.small_kbps = kbps;
-        tuning.large_kbps = large_kbps;
-        if let Some(enc) = self.pipeline.by_name("enc") {
-            tuning.apply(&enc);
-        }
-        tuning.kbps
+        self.retune(|tuning| {
+            tuning.small_kbps = kbps;
+            tuning.large_kbps = large_kbps;
+        });
+        self.tuning.now().kbps
     }
 
     /// Its bitrate now, kbit/s, and whether a keyframe of a still picture is sharper
     /// than a big frame (VA-API's slower preset), and whether it fell back to the faster
     /// preset for dropping frames.
     pub fn tuned(&self) -> (u32, bool, bool) {
-        let tuning = self.tuning.lock().unwrap();
+        let tuning = self.tuning.now();
         (tuning.kbps, tuning.sharpens(), tuning.slowed)
+    }
+
+    /// Changes its tuning with `change` and tells the encoder what is new for it.
+    fn retune(&self, change: impl FnOnce(&mut Tuning)) -> Retune {
+        let enc = self.pipeline.by_name("enc");
+        let apply = |to| {
+            if let Some(enc) = &enc {
+                gst_backend::retune(enc, to);
+            }
+        };
+        self.tuning.change(change, apply).1
     }
 
     /// Switches the VA-API speed/quality preset on the fly (no effect on x264), as
     /// `sharp` says (see [`EncoderConfig::sharp`]) for the size of its picture.
     pub fn set_sharp(&self, sharp: Option<bool>) {
-        let changed = {
-            let mut tuning = self.tuning.lock().unwrap();
+        let told = self.retune(|tuning| {
             tuning.sharp = sharp;
             tuning.slowed = false;
-            self.pipeline
-                .by_name("enc")
-                .is_some_and(|enc| tuning.apply(&enc).0)
-        };
-        if changed {
+        });
+        if told.sharp.is_some() {
             self.force_keyframe();
         }
     }
@@ -1140,7 +1222,7 @@ pub struct Keyframer {
     sink: gst_app::AppSink,
     pause: Arc<Pause>,
     pipeline: gst::glib::WeakRef<gst::Pipeline>,
-    tuning: Arc<Mutex<Tuning>>,
+    tuning: Arc<Tuner>,
 }
 
 impl Keyframer {
@@ -1161,12 +1243,9 @@ impl Keyframer {
         let Some(enc) = self.pipeline.upgrade().and_then(|p| p.by_name("enc")) else {
             return false;
         };
-        let mut tuning = self.tuning.lock().unwrap();
-        if !tuning.slow_down() {
-            return false;
-        }
-        let changed = tuning.apply(&enc).0;
-        drop(tuning);
+        let apply = |to| gst_backend::retune(&enc, to);
+        let told = self.tuning.change(Tuning::slow_down, apply).1;
+        let changed = told.sharp.is_some();
         if changed {
             self.ask();
         }
@@ -1335,6 +1414,7 @@ mod tests {
     mod bus_resets;
     mod descriptions;
     mod frame_allocations;
+    mod tuner;
 
     /// A source that fails as the encoder starts (a file that is not there here;
     /// KWin's node gone on KDE): the start says so at once as the source's failure,
@@ -1540,6 +1620,45 @@ mod tests {
         assert!(!off.slow_down());
         let mut x264 = Tuning::new(&cfg(Backend::X264, None));
         assert!(!x264.slow_down());
+    }
+
+    /// What an encoder is told as its size, bitrate and preset change: only what is new
+    /// for it, once, and nothing of presets where it has none.
+    #[test]
+    fn an_encoder_is_told_only_what_changed() {
+        use super::{Backend, EncoderConfig, Retune, Tuning};
+        let cfg = |backend| EncoderConfig {
+            codec: prostir_proto::Codec::H264,
+            bitrate_kbps: 30_000,
+            large_kbps: Some(60_000),
+            backend,
+            sharp: None,
+            rows_up: false,
+        };
+        let told = |kbps, sharp| Retune { kbps, sharp };
+        let nothing = told(None, None);
+        for (backend, presets) in [
+            (Backend::Va, true),
+            (Backend::Nvenc, false),
+            (Backend::X264, false),
+        ] {
+            let mut t = Tuning::new(&cfg(backend));
+            assert_eq!(t.retune(), nothing, "as it started");
+            t.size = Some((1920, 1080));
+            assert_eq!(t.retune(), nothing, "the bitrate it has");
+            t.size = Some((2560, 1440));
+            assert_eq!(t.retune(), told(Some(60_000), None));
+            assert_eq!(t.retune(), nothing, "once");
+            assert_eq!(t.kbps, 60_000);
+            t.sharp = Some(false);
+            assert_eq!(t.retune(), told(None, presets.then_some(false)));
+            assert!(!t.sharpens());
+            t.sharp = Some(true);
+            t.large_kbps = None;
+            assert_eq!(t.retune(), told(Some(30_000), presets.then_some(true)));
+            assert_eq!(t.sharpens(), presets);
+            assert_eq!(t.retune(), nothing);
+        }
     }
 
     /// The bitrate of a large picture where another, from when its size is known.

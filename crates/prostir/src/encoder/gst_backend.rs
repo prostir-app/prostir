@@ -18,9 +18,9 @@ use super::link::Probe;
 #[cfg(feature = "fake-desktop")]
 use super::probe;
 use super::{
-    Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input, NotOpened, Pause,
-    SourceFailed, Tuning, bus, draw_time_code, gpu, pipeline_description, queue_name,
-    short_of_sessions, tell_frame_rate, tell_live, tune, va_turns_over,
+    Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input, NotOpened, Pause, Retune,
+    SourceFailed, Tuner, bus, draw_time_code, gpu, pipeline_description, queue_name,
+    short_of_sessions, target_usage, tell_frame_rate, tell_live, tune, va_turns_over,
 };
 use crate::frame_pool::FramePool;
 use crate::i18n::t;
@@ -62,7 +62,7 @@ pub(super) struct Shared {
     /// Nothing encoded yet: an error of the encoder now means it did not open.
     pub(super) encoded: Arc<AtomicBool>,
     pub(super) resumed: Arc<AtomicBool>,
-    pub(super) tuning: Arc<Mutex<Tuning>>,
+    pub(super) tuning: Arc<Tuner>,
     /// The frames inside the encoder: noted as they enter it, taken as they leave.
     pub(super) probe: Arc<Mutex<Probe>>,
 }
@@ -74,7 +74,7 @@ impl Shared {
             gate: Arc::default(),
             encoded: Arc::default(),
             resumed: Arc::default(),
-            tuning: Arc::new(Mutex::new(Tuning::new(cfg))),
+            tuning: Arc::new(Tuner::new(cfg)),
             probe: Arc::default(),
         }
     }
@@ -182,15 +182,14 @@ impl Encoder {
                             u32::try_from(s.get::<i32>("height").ok()?).ok()?,
                         ))
                     });
-                    let mut tuning = lock(&tuning);
-                    tuning.size = size;
                     if let Some(enc) = enc.as_ref().and_then(gst::glib::WeakRef::upgrade) {
                         let (w, h) = size.unwrap_or_default();
-                        let (preset, rate) = tuning.apply(&enc);
-                        if preset {
-                            info!("{node}: target-usage {} for {w}x{h}", tuning.target_usage);
+                        let ((), told) = tuning.change(|t| t.size = size, |to| retune(&enc, to));
+                        if told.sharp.is_some() {
+                            let usage = target_usage(told.sharp);
+                            info!("{node}: target-usage {usage} for {w}x{h}");
                         }
-                        if let Some(kbps) = rate {
+                        if let Some(kbps) = told.kbps {
                             info!("{node}: {} Mbit/s for {w}x{h}", kbps / 1000);
                         }
                     }
@@ -250,7 +249,7 @@ impl Encoder {
                         if *last != info {
                             *last = info;
                             let (kbps, sharpens) = {
-                                let tuned = lock(&tuned);
+                                let tuned = tuned.now();
                                 (tuned.kbps, tuned.sharpens())
                             };
                             if on_event(EncoderEvent::Size {
@@ -457,6 +456,16 @@ impl Encoder {
                 "prostir-stop",
             )));
         }
+    }
+}
+
+/// Sets on the encoder's element `enc` what `to` changes.
+pub(super) fn retune(enc: &gst::Element, to: Retune) {
+    if let Some(kbps) = to.kbps {
+        enc.set_property("bitrate", kbps);
+    }
+    if to.sharp.is_some() {
+        enc.set_property("target-usage", target_usage(to.sharp));
     }
 }
 

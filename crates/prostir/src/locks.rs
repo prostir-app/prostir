@@ -36,7 +36,7 @@
 //! holds its sink pad's stream lock, and for a new size `last_size` (see `encoder.rs`),
 //! while it hands a frame or a size to its stream's sender, which takes its own lock
 //! (and for a size the pointer's). So a thread holding any lock of these levels never
-//! calls into GStreamer and never takes an encoder's own locks (`last_size`, `tuning`,
+//! calls into GStreamer and never takes an encoder's own locks (`last_size`, `Tuner`,
 //! `probe`): the router asks an encoder for a keyframe (`Keyframer::ask`) or a faster
 //! preset (`Keyframer::slow_down`) only after letting go of the stream's lock. Below
 //! them all come an encoder's pause and gate (`encoder::Pause`, `Gate`, which the
@@ -65,7 +65,7 @@ use std::time::Duration;
 /// lock is to leave what it guards usable wherever it panics. Most assign whole values.
 /// Two of an encoder's do more: a new size is kept before the owner is told of it under
 /// the lock (`last_size`), so a panic there never tells it again; and a tuning cut short
-/// (`Tuning::apply`) may note a bitrate or preset its encoder did not take, until the
+/// (`Tuner::change`) may note a bitrate or preset its encoder did not take, until the
 /// next change.
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
