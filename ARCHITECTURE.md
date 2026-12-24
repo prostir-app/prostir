@@ -581,10 +581,11 @@ is told in their language.
   place, with no memory taken on the way.
   `crates/prostir/src/outbox/frame_allocations.rs` counts what a video frame and a
   slice of sound allocate from the router to the socket, for one session and for two,
-  and fails when a number goes over its limit;
+  and fails when there is any, or when a session more copies anything.
   `crates/prostir/src/encoder/tests/frame_allocations.rs` counts the encoder's side, on
-  GStreamer's thread, with a real encoder. The limits are zero, and so are the bytes
-  copied for a session more; new per-frame code on that path gets its case there.
+  GStreamer's thread, with a real encoder; there a few in hundreds of frames are let be,
+  as the pool may take a buffer for a frame of a size not seen before. New per-frame
+  code on that path gets its case there.
 - **Zero copy where it matters.** Frames stay on the GPU from the desktop to the encoder
   (`encoder::choice` ranks encoders by whether they take the frames as they are;
   `Memory::DmaBuf`, `D3D11`). On the headset MediaCodec decodes into the compositor's

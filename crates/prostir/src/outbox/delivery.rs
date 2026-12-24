@@ -340,8 +340,9 @@ impl Outbox {
     /// A slice of the PC's sound whose first sample is `at` on the PC's sound clock
     /// (`samples` long), after as many slices of silence as `primed` says (and which
     /// silence), that stand for those held back right before it, as far back as this
-    /// headset got sound: they fill its player. Each is numbered before it goes into the queue, so one the queue drops
-    /// leaves a gap in the numbers, and its `at` counts from when the headset came.
+    /// headset got sound: they fill its player. Each is numbered before it goes into the
+    /// queue, so one the queue drops leaves a gap in the numbers, and its `at` counts from
+    /// when the headset came.
     pub fn deliver_audio(
         &self,
         at: u64,
