@@ -1501,7 +1501,7 @@ fn a_newer_state_goes_before_the_next_scale() {
 fn quitting_goes_before_the_next_scale() {
     let harness = Harness::of(true);
     harness.settle(three_at(1.0));
-    refusing_all(&harness, |inbox| inbox.quit());
+    refusing_all(&harness, Inbox::quit);
     harness.inbox.want(three_at(1.25));
     // Nothing but the desktop's try asks it to end.
     harness.thread.join().unwrap();
