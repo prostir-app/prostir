@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use gstreamer as gst;
-use gstreamer::prelude::*;
 use prostir_proto::Codec;
 use prostir_proto::link::{Class, LinkInfo, RecordSender};
 use prostir_proto::packet::lane;
@@ -94,7 +93,7 @@ fn encoder(on_event: impl Fn(EncoderEvent) -> bool + Send + Sync + 'static) -> O
 
 /// What the test pushes its pictures into.
 fn source(encoder: &Encoder) -> gstreamer_app::AppSrc {
-    encoder.pipeline.by_name("src").unwrap().downcast().unwrap()
+    encoder.appsrc().unwrap()
 }
 
 fn a_frame_takes_no_memory(sessions: u64) {

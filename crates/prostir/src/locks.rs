@@ -33,15 +33,17 @@
 //! pointer or an outbox, never the pointer while it holds an outbox.
 //!
 //! Above them all come GStreamer's locks and an encoder's own: the appsink's callback
-//! holds its sink pad's stream lock while it hands a frame or a size to its stream's sender, which takes its own lock
-//! (and for a size the pointer's). So a thread holding any lock of these levels never
-//! calls into GStreamer and never takes an encoder's own locks (`encoder::Tuner`,
-//! `encoder::link`): the router asks an encoder for a keyframe (`Keyframer::ask`) or a faster
-//! preset (`Keyframer::slow_down`) only after letting go of the stream's lock. Below
+//! holds its sink pad's stream lock while it hands a frame or a size to its stream's
+//! sender, which takes its own lock (and for a size the pointer's). So a thread holding
+//! any lock of these levels never calls into what encodes (`encoder::backend`) and never
+//! takes an encoder's own locks (`encoder::Tuner`, `encoder::link`): the router asks an
+//! encoder for a keyframe (`Keyframer::ask`) or a faster preset (`Keyframer::slow_down`)
+//! only after letting go of the stream's lock. Of an encoder's own, the order in which
+//! its tuning is told (`Tuner::applying`) is held while the encoder is told; what the
+//! encoder may look at then (`Tuner::now`, the times of its frames) is not. Below
 //! them all come an encoder's pause and gate (`encoder::Pause`, `Gate`, which the
-//! router sets while it holds a stream's lock, and
-//! the capture's wake-up they call) and the event channel: whoever holds those takes
-//! nothing of the above.
+//! router sets while it holds a stream's lock, and the capture's wake-up they call) and
+//! the event channel: whoever holds those takes nothing of the above.
 //!
 //! [`Ordered`] is a mutex that knows its level. Built with debug assertions (the unit
 //! tests and `cargo e2e`), each thread keeps the levels it holds, and taking a lock out
@@ -62,8 +64,8 @@ use std::time::Duration;
 
 /// Takes a mutex that has no level of its own, a poisoned one too: a section under such a
 /// lock is to leave what it guards usable wherever it panics. Most assign whole values.
-/// One of an encoder's does more: a tuning cut short (`Tuner::change`) may note a bitrate or preset its encoder did not take, until the
-/// next change.
+/// One of an encoder's does more: a tuning cut short (`Tuner::change`) may note a bitrate
+/// or preset its encoder did not take, until the next change.
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }

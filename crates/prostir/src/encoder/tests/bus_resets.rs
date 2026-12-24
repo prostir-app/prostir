@@ -10,10 +10,11 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use prostir_proto::Codec;
 
+use super::super::backend::EncodeBackend;
+use super::super::gst_backend::{GstBackend, Shared};
 use super::super::link::Link;
-use super::super::{
-    Backend, Encoder, EncoderConfig, EncoderEvent, GpuDevices, Input, Shared, SourceSpec,
-};
+use super::super::{Backend, EncoderConfig, EncoderEvent, GpuDevices, Input, Retune, SourceSpec};
+use super::started;
 
 /// Far longer than any of it takes on a busy machine.
 const WAIT: Duration = Duration::from_secs(20);
@@ -85,10 +86,11 @@ fn an_encoder_stops_when_the_reset_takes_the_wake_up() {
         return;
     }
     let source = input("appsrc name=src is-live=true format=time");
-    let encoder = Encoder::start(&source, &cfg(), None, &GpuDevices::default(), |_| false).unwrap();
-    let stop = Arc::clone(&encoder.stop);
-    let pipeline = encoder.pipeline.downgrade();
-    let bus = encoder.pipeline.bus().unwrap();
+    let (encoder, backend) = started(&source, &cfg(), |_| false);
+    let stop = Arc::clone(&backend.shared.stop);
+    let pipeline = backend.pipeline().unwrap();
+    let bus = pipeline.bus().unwrap();
+    let pipeline = pipeline.downgrade();
     bus.set_sync_handler(move |_, _| {
         let lost = stop.load(Ordering::Relaxed)
             && pipeline
@@ -115,14 +117,14 @@ fn a_failure_after_a_restart_is_told() {
     }
     let (told, on_event) = failures();
     let source = input("videotestsrc is-live=true");
-    let encoder = Encoder::start(&source, &cfg(), None, &GpuDevices::default(), on_event).unwrap();
-    assert!(encoder.restart_on_resume);
+    let (encoder, backend) = started(&source, &cfg(), on_event);
+    assert!(backend.own_source);
     for _ in 0..5 {
         encoder.set_paused(true);
         encoder.set_paused(false);
     }
     gst::element_error!(
-        encoder.pipeline,
+        backend.pipeline().unwrap(),
         gst::StreamError::Failed,
         ("broken by the test")
     );
@@ -140,13 +142,13 @@ fn a_bus_that_cannot_be_read_is_a_failure() {
     }
     let source = input("appsrc name=src is-live=true format=time");
     let (told, on_event) = failures();
-    let shared = Shared::new(Link::new("test", &cfg(), on_event));
-    let built = Encoder::build(&source, &cfg(), &GpuDevices::default(), &shared.link).unwrap();
+    let shared = Shared::new(Arc::new(Link::new("test", &cfg(), on_event)));
+    let built = GstBackend::build(&source, &cfg(), &GpuDevices::default(), &shared.link).unwrap();
     let bus: gst::Bus = gst::glib::Object::builder()
         .property("enable-async", false)
         .build();
     built.pipeline.set_bus(Some(&bus));
-    let thread = Encoder::watch_bus(&built, &shared).unwrap();
+    let thread = GstBackend::watch_bus(&built, &shared).unwrap();
     let ended = ends(move || thread.join().unwrap());
     // Lets the thread go when the test fails.
     shared.stop.store(true, Ordering::Relaxed);
@@ -155,4 +157,32 @@ fn a_bus_that_cannot_be_read_is_a_failure() {
         told.try_iter().collect::<Vec<_>>(),
         ["the encoder's bus cannot be read"]
     );
+}
+
+/// Stopped, the GStreamer side holds nothing of its pipeline: whoever still has a
+/// reference to it (a headset's request for a keyframe) drops nothing that takes time,
+/// and asking it or telling it a bitrate does nothing.
+#[test]
+fn a_stopped_encoder_has_nothing_left_to_let_go() {
+    if without_x264() {
+        return;
+    }
+    let source = input("videotestsrc is-live=true");
+    let (encoder, backend) = started(&source, &cfg(), |_| false);
+    let pipeline = backend.pipeline().unwrap().downgrade();
+    assert!(ends(move || drop(encoder)), "the stop hangs");
+    assert!(backend.pipeline().is_none());
+    assert!(
+        pipeline.upgrade().is_none(),
+        "the pipeline went with the stop"
+    );
+    backend.request_keyframe();
+    backend.retune(Retune {
+        kbps: Some(2000),
+        sharp: Some(true),
+    });
+    backend.drop_waiting();
+    backend.set_running(true);
+    backend.stop();
+    assert!(backend.input().is_none());
 }

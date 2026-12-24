@@ -66,17 +66,27 @@ local API.
    headsets look (`priority.rs`: the monitor looked at gets every frame, the
    others half, or 5 a second in Focus). The gate is atomics only: a frame takes no
    lock and no memory.
-3. **The encoder.** One GStreamer pipeline per output, its encoder chosen by
+3. **The encoder.** One encoder per output, a GStreamer pipeline, chosen by
    `encoder::choice` so frames stay on the graphics card (VA-API takes DMA-BUFs; on
    Windows the card's own encoder takes D3D11 textures), from the encoders `probe.rs`
    found to work, with one CUDA context or D3D11 device per card (`encoder::gpu`). An
    encoder that does not open moves that output alone to the next encoder
-   (`EncoderEvent::Unopened`). `Encoder::start` is five steps in a fixed order: `build`
+   (`EncoderEvent::Unopened`).
+
+   What encodes sits behind a trait, `encoder::backend::EncodeBackend` (start, stop, run
+   or rest, a keyframe, another bitrate or preset), whose comment says which of these may
+   wait and which threads call them. `Encoder` owns the backend and keeps what is the
+   same for any: the pause and its order, the tuning (`Tuner`), and what a frame, an
+   error or the end of the source means to its owner (`encoder/link.rs`: a backend says
+   what happened through a `Link` and hands its frames to an `Output`). GStreamer is the
+   one backend there is (`encoder/gst_backend.rs`). It opens in a fixed order: `build`
    makes the pipeline, `attach_probes` watches the frames going in, `attach_sink` takes
    the encoded ones, `watch_bus` starts the thread that reads the bus, and only then
-   `play` starts it, so nothing a pipeline says or makes is missed. The appsink's
-   callback copies each encoded frame out of GStreamer's memory once, into a buffer of
-   the encoder's own pool (`frame_pool.rs`), and gives GStreamer's back at once, so a
+   `start` plays it, so nothing a pipeline says or makes is missed. Captures still push
+   into GStreamer's `appsrc` (`FrameInput::AppSrc`).
+
+   `Output` copies each encoded frame out of the backend's memory once, into a buffer of
+   the encoder's own pool (`frame_pool.rs`), and the backend's is free at once, so a
    slow headset can never keep a buffer an encoder needs. Mapping GStreamer's buffer and
    holding it instead would save no copy with VA-API: its H.264 and H.265 come from the
    parser in two pieces, which mapping joins in new memory (seen with Intel's, GStreamer
@@ -313,9 +323,10 @@ thread's channel), then one session's quota (taken by its reader and by whoever 
 one of its events), then one session's newest gaze and battery (`session::Latest`);
 never two of one level, never upwards. GStreamer's locks and an encoder's own come
 above them all (the appsink's callback holds its stream lock while it hands its
-stream's sender a frame), so whoever holds one of these never calls into GStreamer:
+stream's sender a frame), so whoever holds one of these never calls into what encodes:
 the router asks an encoder for a keyframe only after letting go of the stream's lock.
-An encoder's pause and gate come below them all. Each is a `locks::Ordered` mutex: in
+An encoder is told of a new bitrate or preset with no lock held that it may need to
+answer with a frame or a size (`encoder::Tuner`). Its pause and gate come below them all. Each is a `locks::Ordered` mutex: in
 a debug build (the unit tests, `cargo e2e`) taking one out of order is said at once,
 naming both levels and the thread, and ends the program (an abort, since a panic on an
 encoder's thread would be caught and look like an encoder that broke); `cargo e2e`

@@ -14,9 +14,10 @@ use gstreamer::prelude::*;
 use prostir_proto::Codec;
 
 use super::super::{
-    Backend, Encoder, EncoderConfig, GpuDevices, Input, SourceSpec, cuda_turns_over,
-    pipeline_description,
+    Backend, EncoderConfig, Input, SourceSpec, cuda_turns_over, pipeline_description,
 };
+
+use super::started;
 
 const PINNED: &str = include_str!("descriptions.txt");
 
@@ -149,8 +150,9 @@ fn a_started_encoder_runs_the_pipeline_described() {
         .unwrap()
         .downcast::<gst::Pipeline>()
         .unwrap();
-    let encoder = Encoder::start(&input, &cfg, None, &GpuDevices::default(), |_| false).unwrap();
-    assert_eq!(elements(&encoder.pipeline), elements(&described));
+    let (_encoder, backend) = started(&input, &cfg, |_| false);
+    let running = backend.pipeline().unwrap();
+    assert_eq!(elements(&running), elements(&described));
     let bitrate = |p: &gst::Pipeline| p.by_name("enc").unwrap().property::<u32>("bitrate");
-    assert_eq!(bitrate(&encoder.pipeline), bitrate(&described));
+    assert_eq!(bitrate(&running), bitrate(&described));
 }

@@ -13,13 +13,14 @@ use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 use log::{debug, info, warn};
 
+use super::backend::{EncodeBackend, FrameInput};
 use super::link::{Failure, Link, Made, Output};
 #[cfg(feature = "fake-desktop")]
 use super::probe;
 use super::{
-    Backend, Encoder, EncoderConfig, GpuDevices, Input, Retune, SourceFailed, bus, draw_time_code,
-    gpu, pipeline_description, queue_name, short_of_sessions, target_usage, tell_frame_rate,
-    tell_live, tune, va_turns_over,
+    Backend, EncoderConfig, GpuDevices, Input, Retune, SourceFailed, bus, draw_time_code, gpu,
+    pipeline_description, queue_name, short_of_sessions, target_usage, tell_frame_rate, tell_live,
+    tune, va_turns_over,
 };
 use crate::i18n::t;
 use crate::locks::lock;
@@ -28,9 +29,9 @@ use crate::locks::lock;
 /// change and the source's error come from two threads.
 const SOURCE_SAYS: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// A source's failure while the encoder starts: kept for [`Encoder::start`] to return
+/// A source's failure while the encoder starts: kept for the start to return
 /// rather than told as the encoder's (which would end the session); and whether the
-/// source failed at all, for [`Encoder`]'s drop.
+/// source failed at all, for the stop.
 #[derive(Default)]
 pub(super) struct SourceGate {
     /// Started (failures are told from then on), and the failure kept before.
@@ -45,28 +46,95 @@ pub(super) struct Built {
     pub(super) devices: gpu::Lease,
     pub(super) sink: gst_app::AppSink,
     pub(super) pipeline: gst::Pipeline,
-    pub(super) backend: Backend,
+    /// Its encoder is the fake one.
+    #[cfg(feature = "fake-desktop")]
+    pub(super) fake: bool,
 }
 
-/// What an encoder has in common with its pipeline's callbacks and its bus thread; the
-/// fields kept by [`Encoder`] are described there.
+/// What an encoder has in common with its pipeline's callbacks and its bus thread.
 pub(super) struct Shared {
+    /// Set as it stops: the bus thread then ends with the next message.
     pub(super) stop: Arc<AtomicBool>,
     pub(super) gate: Arc<SourceGate>,
     pub(super) link: Arc<Link>,
 }
 
 impl Shared {
-    pub(super) fn new(link: Link) -> Self {
+    pub(super) fn new(link: Arc<Link>) -> Self {
         Self {
             stop: Arc::default(),
             gate: Arc::default(),
-            link: Arc::new(link),
+            link,
         }
     }
 }
 
-impl Encoder {
+/// An encoder that is a GStreamer pipeline.
+pub(super) struct GstBackend {
+    /// What runs, until it is stopped.
+    running: Mutex<Option<Running>>,
+    /// Its elements, for as long as the pipeline has them: whoever asks for a keyframe
+    /// or another bitrate later keeps nothing of a stopped pipeline.
+    sink: gst::glib::WeakRef<gst_app::AppSink>,
+    enc: gst::glib::WeakRef<gst::Element>,
+    pub(super) shared: Shared,
+    /// It reads its source itself, which sends nothing after a pause until the screen
+    /// changes (a source inside the pipeline, as `pipewiresrc` was for KWin's streams):
+    /// it is started over on resuming. A capture pushing its own frames (`appsrc`) hears
+    /// of the resume through its [`super::Pause`] and sends a picture by itself (KWin's
+    /// feed starts its stream over).
+    pub(super) own_source: bool,
+    /// A fake hardware encoder, and whether it opens; it is then counted until it stops.
+    #[cfg(feature = "fake-desktop")]
+    fake: Option<bool>,
+}
+
+/// What a started encoder holds, let go in [`EncodeBackend::stop`].
+struct Running {
+    pipeline: gst::Pipeline,
+    /// The graphics devices it took, let go after the pipeline stopped.
+    devices: gpu::Lease,
+    bus_thread: JoinHandle<()>,
+}
+
+impl GstBackend {
+    /// An encoder of `input` with `cfg`, not started, that says what it makes through
+    /// `link`. Its graphics device is from `gpu`.
+    pub(super) fn open(
+        input: &Input,
+        cfg: &EncoderConfig,
+        gpu: &GpuDevices,
+        link: Arc<Link>,
+    ) -> Result<Self> {
+        let shared = Shared::new(link);
+        let built = Self::build(input, cfg, gpu, &shared.link)?;
+        Self::attach_probes(&built, &shared);
+        Self::attach_sink(&built, &shared);
+        let bus_thread = Self::watch_bus(&built, &shared)?;
+        Ok(Self {
+            sink: built.sink.downgrade(),
+            enc: built
+                .pipeline
+                .by_name("enc")
+                .map(|enc| enc.downgrade())
+                .unwrap_or_default(),
+            shared,
+            own_source: built.pipeline.by_name("src").is_none(),
+            #[cfg(feature = "fake-desktop")]
+            fake: (cfg.backend == Backend::Fake).then(probe::fake::opens),
+            running: Mutex::new(Some(Running {
+                pipeline: built.pipeline,
+                devices: built.devices,
+                bus_thread,
+            })),
+        })
+    }
+
+    /// Its pipeline, until it is stopped.
+    pub(super) fn pipeline(&self) -> Option<gst::Pipeline> {
+        lock(&self.running).as_ref().map(|r| r.pipeline.clone())
+    }
+
     /// The pipeline for `input` and `cfg`, not started: its elements tuned, the source
     /// told what it does not say itself, each frame dropped before the encoder counted
     /// at the gate, and its graphics device from `gpu` (which is to come before the
@@ -127,13 +195,14 @@ impl Encoder {
             devices,
             sink,
             pipeline,
-            backend: cfg.backend,
+            #[cfg(feature = "fake-desktop")]
+            fake: cfg.backend == Backend::Fake,
         })
     }
 
     /// Watches the frames on their way into the encoder: their format, size and rate,
     /// which the encoder is tuned for before it takes them, and when each came.
-    pub(super) fn attach_probes(built: &Built, shared: &Shared) {
+    fn attach_probes(built: &Built, shared: &Shared) {
         // Frames enter the encoder in order and (no B-frames) leave in order, so a FIFO
         // of arrival times pairs them up despite the encoder rewriting timestamps.
         if let Some(pad) = built
@@ -185,13 +254,13 @@ impl Encoder {
 
     /// Gives the sink the callback that takes each encoded frame, on GStreamer's thread:
     /// the size first and whenever it changes, then the frame in memory of its own.
-    pub(super) fn attach_sink(built: &Built, shared: &Shared) {
+    fn attach_sink(built: &Built, shared: &Shared) {
         // An encoder a test asked to break: once it sent a frame, it fails as a
         // driver can in the middle of a stream.
         #[cfg(feature = "fake-desktop")]
         let breaker = built.pipeline.by_name("enc").map(|e| e.downgrade());
         #[cfg(feature = "fake-desktop")]
-        let fake = built.backend == Backend::Fake;
+        let fake = built.fake;
         #[cfg(feature = "fake-desktop")]
         let broke = AtomicBool::new(false);
         #[cfg(feature = "fake-desktop")]
@@ -321,21 +390,23 @@ impl Encoder {
         })?;
         Ok(thread)
     }
+}
 
-    /// Starts the pipeline. An error is that of the start: the caller drops the encoder,
-    /// which stops what runs.
-    pub(super) fn play(&self) -> Result<()> {
+impl EncodeBackend for GstBackend {
+    fn start(&self) -> Result<()> {
         #[cfg(feature = "fake-desktop")]
-        if self.fake_open {
+        if self.fake == Some(true) {
             probe::fake::OPEN.fetch_add(1, Ordering::Relaxed);
         }
-        let started = self.pipeline.set_state(gst::State::Playing);
+        let pipeline = self.pipeline().context("the encoder is stopped")?;
+        let started = pipeline.set_state(gst::State::Playing);
         // A source that failed is its own failure, at once (the encoder is dropped
-        // without waiting for it to stop: see `Drop`).
+        // without waiting for it to stop: see `stop`).
         let failed = {
-            let mut state = lock(&self.gate.state);
+            let mut state = lock(&self.shared.gate.state);
             if started.is_err() && state.1.is_none() {
                 state = self
+                    .shared
                     .gate
                     .came
                     .wait_timeout_while(state, SOURCE_SAYS, |s| s.1.is_none())
@@ -352,9 +423,8 @@ impl Encoder {
         // One more fake hardware encoder than it opens says so, as a real one does once
         // it has the first frame's format.
         #[cfg(feature = "fake-desktop")]
-        if self.kind.0 == Backend::Fake
-            && !self.fake_open
-            && let Some(enc) = self.pipeline.by_name("enc")
+        if self.fake == Some(false)
+            && let Some(enc) = self.enc.upgrade()
         {
             gst::element_error!(
                 enc,
@@ -365,46 +435,71 @@ impl Encoder {
         Ok(())
     }
 
-    /// Wakes the bus thread, which then sees `stop`.
-    fn wake_bus_thread(&self) {
-        if let Some(bus) = self.pipeline.bus() {
-            let _ = bus.post(gst::message::Application::new(gst::Structure::new_empty(
-                "prostir-stop",
-            )));
+    fn input(&self) -> Option<FrameInput> {
+        self.pipeline()?
+            .by_name("src")
+            .and_then(|e| e.downcast::<gst_app::AppSrc>().ok())
+            .map(FrameInput::AppSrc)
+    }
+
+    fn request_keyframe(&self) {
+        if let Some(sink) = self.sink.upgrade() {
+            request_keyframe(&sink);
         }
     }
-}
 
-/// Sets on the encoder's element `enc` what `to` changes.
-pub(super) fn retune(enc: &gst::Element, to: Retune) {
-    if let Some(kbps) = to.kbps {
-        enc.set_property("bitrate", kbps);
+    fn retune(&self, to: Retune) {
+        if let Some(enc) = self.enc.upgrade() {
+            retune(&enc, to);
+        }
     }
-    if to.sharp.is_some() {
-        enc.set_property("target-usage", target_usage(to.sharp));
-    }
-}
 
-/// Asks the encoder of `sink` for a keyframe, which comes with the next frame.
-pub(super) fn request_keyframe(sink: &gst_app::AppSink) {
-    let event = gst_video::UpstreamForceKeyUnitEvent::builder()
-        .all_headers(true)
-        .build();
-    if let Some(pad) = sink.static_pad("sink") {
-        pad.push_event(event);
+    /// Frames a capture pushed just before the pause wait in the queues: let go, so the
+    /// headset coming back sees no old picture before the capture's new one (which the
+    /// keyframe asked for next comes with).
+    fn drop_waiting(&self) {
+        if let Some(src) = self.pipeline().and_then(|p| p.by_name("src")) {
+            src.send_event(gst::event::FlushStart::new());
+            src.send_event(gst::event::FlushStop::new(false));
+        }
     }
-}
 
-impl Drop for Encoder {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.wake_bus_thread();
+    fn set_running(&self, running: bool) {
+        let Some(pipeline) = self.pipeline() else {
+            return;
+        };
+        if running && self.own_source {
+            // Resumed as it was, an idle screen would send no frame at all (the picture
+            // in the headset stays frozen, or a headset that just connected gets no
+            // monitors): connected again, the source sends the current picture at once.
+            let _ = pipeline.set_state(gst::State::Null);
+            // It opens again with the first frame.
+            self.shared.link.reopens();
+        }
+        let _ = pipeline.set_state(if running {
+            gst::State::Playing
+        } else {
+            gst::State::Paused
+        });
+    }
+
+    fn stop(&self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        let Some(running) = lock(&self.running).take() else {
+            return;
+        };
+        let Running {
+            pipeline,
+            mut devices,
+            bus_thread,
+        } = running;
+        wake_bus_thread(&pipeline);
         // A source whose stream failed may take long to stop (`pipewiresrc` of
         // gst-plugin-pipewire 1.6 waited up to 30 s for a format that never came,
-        // `wait_negotiated`): stopped on a thread of its own, holding nobody up; the graphics devices go
-        // to it once it runs, and after the pipeline stopped.
-        let stopper = self.gate.failed.load(Ordering::Relaxed).then(|| {
-            let pipeline = self.pipeline.clone();
+        // `wait_negotiated`): stopped on a thread of its own, holding nobody up; the
+        // graphics devices go to it once it runs, and after the pipeline stopped.
+        let stopper = self.shared.gate.failed.load(Ordering::Relaxed).then(|| {
+            let pipeline = pipeline.clone();
             let (give, take) = std::sync::mpsc::channel::<gpu::Lease>();
             std::thread::Builder::new()
                 .name("gst-stop".into())
@@ -416,28 +511,58 @@ impl Drop for Encoder {
         });
         match stopper {
             Some(Ok(give)) => {
-                let _ = give.send(std::mem::take(&mut self.devices));
+                let _ = give.send(std::mem::take(&mut devices));
             }
-            // No thread: stopped here, the devices after it (the fields drop later).
+            // No thread: stopped here, the devices after it.
             _ => {
-                let _ = self.pipeline.set_state(gst::State::Null);
+                let _ = pipeline.set_state(gst::State::Null);
                 // Stopped, the pipeline threw away what the bus held, the wake-up too
                 // when the thread had not taken it yet, and lets nothing in any more:
                 // without another the thread, and this join, would wait for ever. (A
                 // source that failed ended the thread by itself.)
-                if let Some(bus) = self.pipeline.bus() {
+                if let Some(bus) = pipeline.bus() {
                     bus.set_flushing(false);
                 }
-                self.wake_bus_thread();
+                wake_bus_thread(&pipeline);
             }
         }
-        if let Some(t) = self.bus_thread.take() {
-            let _ = t.join();
-        }
+        let _ = bus_thread.join();
         #[cfg(feature = "fake-desktop")]
-        if self.fake_open {
+        if self.fake == Some(true) {
             probe::fake::OPEN.fetch_sub(1, Ordering::Relaxed);
         }
+        // Here, not with this backend: its last reference may go on another thread.
+        drop(pipeline);
+        drop(devices);
+    }
+}
+
+/// Wakes the thread that reads the bus of `pipeline`, which then sees that it is to stop.
+fn wake_bus_thread(pipeline: &gst::Pipeline) {
+    if let Some(bus) = pipeline.bus() {
+        let _ = bus.post(gst::message::Application::new(gst::Structure::new_empty(
+            "prostir-stop",
+        )));
+    }
+}
+
+/// Sets on the encoder's element `enc` what `to` changes.
+fn retune(enc: &gst::Element, to: Retune) {
+    if let Some(kbps) = to.kbps {
+        enc.set_property("bitrate", kbps);
+    }
+    if to.sharp.is_some() {
+        enc.set_property("target-usage", target_usage(to.sharp));
+    }
+}
+
+/// Asks the encoder of `sink` for a keyframe, which comes with the next frame.
+fn request_keyframe(sink: &gst_app::AppSink) {
+    let event = gst_video::UpstreamForceKeyUnitEvent::builder()
+        .all_headers(true)
+        .build();
+    if let Some(pad) = sink.static_pad("sink") {
+        pad.push_event(event);
     }
 }
 
