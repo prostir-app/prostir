@@ -275,13 +275,9 @@ impl AudioOut {
 }
 
 impl SoundToHeadset for AudioOut {
-    fn start(on_sound: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Result<Self> {
-        Self::start_lending(move |pcm| on_sound(pcm.to_vec()))
-    }
-
     /// `on_sound` gets each slice of PC sound (raw PCM) as it is captured, where
     /// GStreamer has it.
-    fn start_lending(on_sound: impl Fn(&[u8]) + Send + Sync + 'static) -> Result<Self> {
+    fn start(on_sound: impl Fn(&[u8]) + Send + Sync + 'static) -> Result<Self> {
         Self::start_as(
             SINK,
             crate::i18n::t("pc-audio-prostir-headset"),
