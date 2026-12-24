@@ -56,8 +56,9 @@
 //!    writes from [`VirtualSpec::id`], the device path or EDID of a real display).
 //!    A display of the PC is shown to people by its [`PhysicalDisplay::label`].
 //!    Whether an output is virtual is the desktop's to tell, in
-//!    [`Geometry::is_virtual`], by the LUID of our driver's adapter or the hardware id
-//!    of another's (both drivers say HDMI); whether a display is a laptop's own panel,
+//!    [`Geometry::is_virtual`]: ours by the adapter's LUID and target our driver names
+//!    or its EDID, another's by its adapter being a device that software made (both
+//!    drivers say HDMI; `windows/displays.rs` has the rules); whether a display is a laptop's own panel,
 //!    in [`PhysicalDisplay::builtin`].
 //! 7. An output out for a while (the lock screen, a UAC prompt, a mode change; Desktop
 //!    Duplication comes back by itself after up to 2.3 s): [`OutputHealth::Paused`],

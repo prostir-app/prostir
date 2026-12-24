@@ -86,9 +86,12 @@ async-channel = "2"
 
 # The system's functions of `platform/windows`: the user's folders, the lock and whose
 # it is, autostart in the registry, what asks to quit (the console, a hidden window), the
-# network adapters and the PC's name.
+# network adapters, the PC's name, and its outputs with their scales and EDIDs.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Display",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
@@ -104,6 +107,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -127,9 +131,9 @@ wayland-protocols-misc = { version = "0.3", features = ["client"], optional = tr
 # libei's protocol, for virtual input through the RemoteDesktop portal (KDE Plasma).
 reis = { version = "0.7", optional = true }
 
-# Whether the program is aware of each monitor's DPI (a test of its manifest).
+# Windows' own rounding, which the conversion of pixels is tested against.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.101", features = ["Win32_UI_HiDpi"] }
+windows-sys = { version = "0.101", features = ["Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]
 # The fake headset, with the lanes of its connection shuffled when a test asks.

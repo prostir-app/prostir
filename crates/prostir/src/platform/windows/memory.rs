@@ -27,6 +27,13 @@ pub unsafe fn from_wide(text: *const u16) -> OsString {
     OsString::from_wide(unsafe { std::slice::from_raw_parts(text, len) })
 }
 
+/// The text in `units`, a field of a structure the system filled in: up to its 0, or all
+/// of it where it has none.
+pub fn text(units: &[u16]) -> String {
+    let len = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..len])
+}
+
 /// Memory a function of the system allocated for the caller to free with `LocalFree`.
 pub struct Local(pub *mut c_void);
 
@@ -34,5 +41,19 @@ impl Drop for Local {
     fn drop(&mut self) {
         // SAFETY: the memory is this value's own, freed once; null is allowed.
         unsafe { LocalFree(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_ends_at_its_0_or_with_its_field() {
+        let field = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(text(&field("DELL\0old")), "DELL");
+        assert_eq!(text(&field("DELL")), "DELL");
+        assert_eq!(text(&field("\0")), "");
+        assert_eq!(text(&[]), "");
     }
 }

@@ -1,0 +1,795 @@
+//! Which output of Windows is which: its key, whether it is ours, another program's
+//! virtual one or a display of the PC, and what the core hears of all of them. Only the
+//! rules: `outputs.rs` asks Windows. Their tests run on every system
+//! (`platform/mod.rs` declares this module for them).
+//!
+//! # Keys
+//!
+//! What Windows calls an output (`\\.\DISPLAY3`, its adapter's LUID, its target's
+//! number) changes between starts. A key does not, and fits the protocol's connector:
+//! - ours: `PSR0001-7`, the name Windows gives the monitor's model (its maker's code and
+//!   product) and the screen's number, which the driver writes as the serial number;
+//! - any other: `DELA0EC-1a2b3c4d-9f8e7d6c`, the same name, a hash of the monitor's
+//!   device path and a hash of who its EDID says it is; `MON-1a2b3c4d` without an EDID.
+//!
+//! The device path is the same after a restart and another one in another port, as a
+//! connector's name on Linux. A display moved to another port is still known, by the
+//! text of [`PhysicalDisplay::edid`], where no other says the same: the core's rule on
+//! every desktop. Two monitors with one EDID differ by their paths. The hash of the EDID
+//! is there for a monitor changed for another of its model in the same port; it covers
+//! the maker, model, serial number and date, not the modes, which some monitors change
+//! with a setting in their menu.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use super::windows_pixels::{self as pixels, Output, Rect};
+use super::{AdapterId, Geometry, OutputKey, Outputs, PhysicalDisplay};
+use crate::screen::ScreenId;
+
+/// The maker's code and the product code our driver writes into every EDID
+/// (`MANUFACTURER` and `PRODUCT_CODE` of prostir-app/windows-drivers).
+const OURS: Model = Model {
+    maker: *b"PSR",
+    product: 1,
+};
+
+/// How a monitor is connected (`DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY`): the values that
+/// decide something here.
+const LVDS: i32 = 6;
+const DISPLAYPORT_EMBEDDED: i32 = 11;
+const UDI_EMBEDDED: i32 = 13;
+const MIRACAST: i32 = 15;
+const INDIRECT_VIRTUAL: i32 = 17;
+const INTERNAL: i32 = i32::MIN;
+
+/// An output as the display configuration names it: the adapter's LUID and the target
+/// on it. Good until the desktop changes, never saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Target {
+    pub adapter: AdapterId,
+    pub id: u32,
+}
+
+/// An output that is on, as Windows describes it.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    pub target: Target,
+    /// How it is connected, as Windows numbers it.
+    pub technology: i32,
+    /// The device instance id of its adapter (`PCI\VEN_10DE&...\4&...`), where known.
+    pub adapter: Option<String>,
+    /// The monitor's device path; empty where Windows has no monitor for the output.
+    pub path: String,
+    /// What Windows calls the monitor (its EDID's name); may be empty.
+    pub name: String,
+    /// The name of its picture's source now (`\\.\DISPLAY1`).
+    pub source: String,
+    pub edid: Option<Vec<u8>>,
+    /// Its place and size in pixels, and its scale.
+    pub output: Output,
+    pub primary: bool,
+}
+
+/// Whose an output is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A monitor our driver made, for this screen.
+    Ours(ScreenId),
+    /// Another program's virtual monitor.
+    Virtual,
+    /// A display of the PC; `builtin`: a laptop's own panel.
+    Physical { builtin: bool },
+}
+
+/// An output, told apart from the others.
+#[derive(Debug, Clone)]
+pub struct Display {
+    pub key: OutputKey,
+    pub kind: Kind,
+    pub target: Target,
+    /// What people see it called.
+    pub label: String,
+    /// Maker, model and serial number as its EDID says them.
+    pub edid: Option<String>,
+    pub output: Output,
+    /// Where it is on the desktop, in logical pixels.
+    pub logical: Rect,
+    pub primary: bool,
+}
+
+/// Every output that is on, in the order of their keys.
+#[derive(Debug, Clone, Default)]
+pub struct Desk(Vec<Display>);
+
+/// The model of a monitor, as Windows names it (`DELA0EC`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Model {
+    maker: [u8; 3],
+    product: u16,
+}
+
+/// What an EDID says of who the monitor is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    /// None where the maker's code is not three letters.
+    model: Option<Model>,
+    /// 0: it has none.
+    serial: u32,
+    /// Its name and serial number as text, where it has them.
+    name: Option<String>,
+    serial_text: Option<String>,
+    /// A hash of all of these and its date.
+    hash: u32,
+}
+
+impl Desk {
+    /// The outputs `seen`; `made`: those our driver said it made, and for which screen.
+    pub fn new(seen: &[Seen], made: &HashMap<Target, ScreenId>) -> Self {
+        let mut all: Vec<Display> = seen.iter().map(|s| Display::new(s, made)).collect();
+        all.sort_by(|a, b| a.key.cmp(&b.key));
+        let outputs: Vec<Output> = all.iter().map(|d| d.output).collect();
+        let primary = all.iter().position(|d| d.primary).unwrap_or(0);
+        for (display, at) in all.iter_mut().zip(pixels::to_logical(&outputs, primary)) {
+            display.logical = at;
+        }
+        Self(all)
+    }
+
+    pub fn displays(&self) -> &[Display] {
+        &self.0
+    }
+
+    /// All of them, for [`super::Desktop::outputs`].
+    pub fn outputs(&self) -> Outputs {
+        self.0
+            .iter()
+            .map(|d| {
+                let Rect { x, y, w, h } = d.logical;
+                let geometry = Geometry {
+                    x,
+                    y,
+                    w,
+                    h,
+                    priority: d.primary.then_some(1),
+                    enabled: true,
+                    is_virtual: !matches!(d.kind, Kind::Physical { .. }),
+                };
+                (d.key.clone(), geometry)
+            })
+            .collect()
+    }
+
+    /// The PC's own, for [`super::Desktop::physical`]: external ones first.
+    pub fn physical(&self) -> Vec<PhysicalDisplay> {
+        let mut real: Vec<(bool, &Display)> = self
+            .0
+            .iter()
+            .filter_map(|d| match d.kind {
+                Kind::Physical { builtin } => Some((builtin, d)),
+                Kind::Ours(_) | Kind::Virtual => None,
+            })
+            .collect();
+        // Stable: those of a kind stay in the order of their keys.
+        real.sort_by_key(|(builtin, _)| *builtin);
+        real.into_iter()
+            .enumerate()
+            .map(|(i, (builtin, d))| PhysicalDisplay {
+                key: d.key.clone(),
+                label: d.label.clone(),
+                edid: d.edid.clone(),
+                builtin,
+                size: u32::try_from(d.output.px.w)
+                    .ok()
+                    .zip(u32::try_from(d.output.px.h).ok()),
+                default: i == 0,
+            })
+            .collect()
+    }
+
+    /// The point of the desktop in logical pixels that pixel (`x`, `y`) is at (the
+    /// mouse, say); none off every output.
+    pub fn logical_point(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        self.0
+            .iter()
+            .find_map(|d| pixels::logical_point(&d.output, d.logical, x, y))
+    }
+}
+
+/// An adapter as the contract has it, of the halves of its LUID.
+pub fn adapter_id(low: u32, high: i32) -> AdapterId {
+    AdapterId(u64::from(high.cast_unsigned()) << 32 | u64::from(low))
+}
+
+/// FNV-1a of 32 bits: the same in every version, as saved keys need.
+fn hash(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5, |hash, &b| {
+        (hash ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// Reads an EDID's base block; none for what is not one.
+fn identity(edid: &[u8]) -> Option<Identity> {
+    const START: [u8; 8] = [0, 255, 255, 255, 255, 255, 255, 0];
+    const NAME: u8 = 0xFC;
+    const SERIAL: u8 = 0xFF;
+    let base = edid.first_chunk::<128>()?;
+    if !base.starts_with(&START) {
+        return None;
+    }
+    // Four descriptors of 18 bytes; one that is text starts with 0, 0, 0, its tag, 0.
+    let text = |tag: u8| {
+        base[54..126]
+            .as_chunks::<18>()
+            .0
+            .iter()
+            .find(|d| d.starts_with(&[0, 0, 0, tag, 0]))
+            .map(|d| {
+                d[5..]
+                    .iter()
+                    .take_while(|&&b| b != b'\n')
+                    .filter(|b| (0x20..0x7F).contains(*b))
+                    .map(|&b| char::from(b))
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            })
+            .filter(|t| !t.is_empty())
+    };
+    let (name, serial_text) = (text(NAME), text(SERIAL));
+    // Three letters of five bits, `A` being 1.
+    let packed = u16::from_be_bytes([base[8], base[9]]);
+    let maker = [packed >> 10, packed >> 5, packed].map(|v| (v & 31) as u8);
+    let product = u16::from_le_bytes([base[10], base[11]]);
+    // Bytes 8 to 17: maker, product, serial number, week and year.
+    let mut who = base[8..18].to_vec();
+    for t in [&name, &serial_text] {
+        who.push(0);
+        who.extend(t.iter().flat_map(|t| t.bytes()));
+    }
+    Some(Identity {
+        model: maker.iter().all(|v| (1..=26).contains(v)).then(|| Model {
+            maker: maker.map(|v| v + b'@'),
+            product,
+        }),
+        serial: u32::from_le_bytes([base[12], base[13], base[14], base[15]]),
+        name,
+        serial_text,
+        hash: hash(&who),
+    })
+}
+
+impl Identity {
+    /// Maker, model and serial number, as far as it says them.
+    fn text(&self) -> Option<String> {
+        let model = self.model?;
+        let mut said = format!("{} ", model.maker());
+        match &self.name {
+            Some(name) => said.push_str(name),
+            None => {
+                let _ = write!(said, "{:04X}", model.product);
+            }
+        }
+        match (&self.serial_text, self.serial) {
+            (Some(text), _) => {
+                let _ = write!(said, " {text}");
+            }
+            (None, 0) => {}
+            (None, number) => {
+                let _ = write!(said, " {number}");
+            }
+        }
+        Some(said)
+    }
+}
+
+impl Model {
+    fn maker(self) -> String {
+        self.maker.iter().map(|&b| char::from(b)).collect()
+    }
+}
+
+impl Display {
+    fn new(seen: &Seen, made: &HashMap<Target, ScreenId>) -> Self {
+        let id = seen.edid.as_deref().and_then(identity);
+        let kind = kind(seen, id.as_ref(), made);
+        let named = Some(seen.name.trim().to_owned()).filter(|n| !n.is_empty());
+        let label = named
+            .or_else(|| id.as_ref()?.name.clone())
+            .unwrap_or_else(|| seen.source.trim_start_matches(r"\\.\").to_owned());
+        Self {
+            key: key(seen, kind, id.as_ref()),
+            kind,
+            target: seen.target,
+            label,
+            edid: id.as_ref().and_then(Identity::text),
+            output: seen.output,
+            logical: seen.output.px,
+            primary: seen.primary,
+        }
+    }
+}
+
+/// Whose the output is. Ours by the driver's answer, else by the EDID it writes. Another
+/// program's by its adapter: Windows lists a device that software made under `ROOT` or
+/// `SWD`, a graphics card or a dock under the bus it is on; the connector says nothing,
+/// as virtual display drivers choose it (HDMI, often).
+fn kind(seen: &Seen, id: Option<&Identity>, made: &HashMap<Target, ScreenId>) -> Kind {
+    if let Some(&screen) = made.get(&seen.target) {
+        return Kind::Ours(screen);
+    }
+    if let Some(id) = id
+        && id.model == Some(OURS)
+        && id.serial != 0
+    {
+        return Kind::Ours(ScreenId::saved(id.serial));
+    }
+    let software = match seen.technology {
+        INDIRECT_VIRTUAL => true,
+        MIRACAST => false,
+        _ => seen.adapter.as_deref().is_some_and(made_by_software),
+    };
+    if software {
+        return Kind::Virtual;
+    }
+    Kind::Physical {
+        builtin: matches!(
+            seen.technology,
+            INTERNAL | DISPLAYPORT_EMBEDDED | UDI_EMBEDDED | LVDS
+        ),
+    }
+}
+
+/// Whether the adapter with this device instance id is no hardware. Windows' own basic
+/// driver is listed under `ROOT` too, and shows the PC's real display.
+fn made_by_software(instance: &str) -> bool {
+    let mut parts = instance.split('\\');
+    let bus = parts.next().unwrap_or_default();
+    let device = parts.next().unwrap_or_default();
+    bus.eq_ignore_ascii_case("SWD")
+        || bus.eq_ignore_ascii_case("ROOT") && !device.eq_ignore_ascii_case("BASICDISPLAY")
+}
+
+/// The key of an output (see the module).
+fn key(seen: &Seen, kind: Kind, id: Option<&Identity>) -> OutputKey {
+    if let Kind::Ours(screen) = kind {
+        return OutputKey::new(format!("{OURS}-{}", screen.number()));
+    }
+    let place = if seen.path.is_empty() {
+        let adapter = seen
+            .adapter
+            .clone()
+            .unwrap_or_else(|| seen.target.adapter.0.to_string());
+        format!("{adapter}#{}", seen.target.id)
+    } else {
+        seen.path.clone()
+    };
+    // Windows does not tell the cases of a device path apart.
+    let mut key = format!("MON-{:08x}", hash(place.to_ascii_uppercase().as_bytes()));
+    if let Some(id) = id {
+        if let Some(model) = id.model {
+            key.replace_range(..3, &model.to_string());
+        }
+        let _ = write!(key, "-{:08x}", id.hash);
+    }
+    OutputKey::new(key)
+}
+
+impl std::fmt::Display for Model {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{:04X}", self.maker(), self.product)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use prostir_proto::state::MAX_CONNECTOR;
+
+    use super::super::windows_pixels::Dpi;
+    use super::*;
+
+    const PCI: &str = r"PCI\VEN_10DE&DEV_2684&SUBSYS_88E51043&REV_A1\4&2283F625&0&0019";
+    const ROOT: &str = r"ROOT\DISPLAY\0000";
+
+    /// A monitor's EDID, laid out as VESA's standard says (E-EDID 1.4, section 3): the
+    /// maker as three letters of five bits, the numbers with the low byte first, text in
+    /// 18-byte descriptors ended by a line feed.
+    fn edid(maker: [u8; 2], product: u16, serial: u32, texts: &[(u8, &str)]) -> Vec<u8> {
+        let mut e = vec![0; 128];
+        e[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
+        e[8..10].copy_from_slice(&maker);
+        e[10..12].copy_from_slice(&product.to_le_bytes());
+        e[12..16].copy_from_slice(&serial.to_le_bytes());
+        e[16..20].copy_from_slice(&[12, 34, 1, 4]);
+        for (i, (tag, text)) in texts.iter().enumerate() {
+            let d = &mut e[72 + 18 * i..][..18];
+            d.fill(b' ');
+            d[..5].copy_from_slice(&[0, 0, 0, *tag, 0]);
+            d[5..5 + text.len()].copy_from_slice(text.as_bytes());
+            if text.len() < 13 {
+                d[5 + text.len()] = b'\n';
+            }
+        }
+        e[127] = e.iter().fold(0u8, |s, b| s.wrapping_sub(*b));
+        e
+    }
+
+    /// `DEL`: 4, 5 and 12, so 0b00100_00101_01100.
+    const DEL: [u8; 2] = [0x10, 0xAC];
+    /// `PSR`: 16, 19 and 18, so 0b10000_10011_10010.
+    const PSR: [u8; 2] = [0x42, 0x72];
+
+    fn dell(serial: u32, text: &str) -> Vec<u8> {
+        edid(DEL, 0xA0EC, serial, &[(0xFF, text), (0xFC, "DELL U2720Q")])
+    }
+
+    fn target(id: u32) -> Target {
+        Target {
+            adapter: AdapterId(0x1_2345),
+            id,
+        }
+    }
+
+    /// The device path of the monitor on connector `uid`, as Windows writes it.
+    fn path(model: &str, uid: u32) -> String {
+        format!(
+            r"\\?\DISPLAY#{model}#5&2b9f7d1&0&UID{uid}#{{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}}"
+        )
+    }
+
+    fn output(x: i32, y: i32, w: i32, h: i32, dpi: u32) -> Output {
+        Output {
+            px: Rect { x, y, w, h },
+            dpi: Dpi::new(dpi).unwrap(),
+        }
+    }
+
+    /// A Dell on the graphics card, the only output.
+    fn seen() -> Seen {
+        Seen {
+            target: target(4353),
+            technology: 10,
+            adapter: Some(PCI.into()),
+            path: path("DELA0EC", 4353),
+            name: "DELL U2720Q".into(),
+            source: r"\\.\DISPLAY1".into(),
+            edid: Some(dell(810_635_348, "8XYZ123")),
+            output: output(0, 0, 3840, 2160, 192),
+            primary: true,
+        }
+    }
+
+    /// A monitor of our driver, which says HDMI, for screen `serial`.
+    fn ours(serial: u32) -> Seen {
+        Seen {
+            target: target(256),
+            technology: 5,
+            adapter: Some(ROOT.into()),
+            path: path("PSR0001", 256),
+            name: "Prostir-1".into(),
+            edid: Some(edid(PSR, 1, serial, &[(0xFC, "Prostir-1")])),
+            ..seen()
+        }
+    }
+
+    fn one(seen: Seen) -> Display {
+        desk(&[seen]).0.remove(0)
+    }
+
+    fn desk(seen: &[Seen]) -> Desk {
+        Desk::new(seen, &HashMap::new())
+    }
+
+    fn key(seen: Seen) -> String {
+        one(seen).key.to_string()
+    }
+
+    /// FNV-1a's published test vectors.
+    #[test]
+    fn the_hash_is_fnv_1a() {
+        assert_eq!(hash(b""), 0x811c_9dc5);
+        assert_eq!(hash(b"a"), 0xe40c_292c);
+        assert_eq!(hash(b"foobar"), 0xbf9c_f968);
+    }
+
+    #[test]
+    fn an_edid_says_who_the_monitor_is() {
+        let id = identity(&dell(810_635_348, "8XYZ123")).unwrap();
+        assert_eq!(id.model.unwrap().to_string(), "DELA0EC");
+        assert_eq!(id.serial, 810_635_348);
+        assert_eq!(id.name.as_deref(), Some("DELL U2720Q"));
+        assert_eq!(id.serial_text.as_deref(), Some("8XYZ123"));
+        // A name of all 13 letters has no line feed at its end.
+        let id = identity(&edid(DEL, 1, 0, &[(0xFC, "ABCDEFGHIJKLM")])).unwrap();
+        assert_eq!(id.name.as_deref(), Some("ABCDEFGHIJKLM"));
+        assert_eq!(id.serial_text, None);
+        // Not letters, not text, not an EDID.
+        let id = identity(&edid([0, 0], 1, 0, &[(0xFC, "  ")])).unwrap();
+        assert_eq!((id.model, id.name), (None, None));
+        assert_eq!(identity(&dell(1, "1")[..127]), None);
+        assert_eq!(identity(&[0; 128]), None);
+        assert_eq!(identity(&[]), None);
+    }
+
+    #[test]
+    fn keys_have_their_form_and_fit_the_protocol() {
+        let k = key(seen());
+        let parts: Vec<&str> = k.split('-').collect();
+        assert_eq!(parts.len(), 3, "{k}");
+        assert_eq!(parts[0], "DELA0EC");
+        for hash in &parts[1..] {
+            assert_eq!(hash.len(), 8, "{k}");
+            assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()), "{k}");
+        }
+        assert_eq!(key(ours(7)), "PSR0001-7");
+        let longest = key(ours(u32::MAX));
+        for k in [k, longest] {
+            assert!(k.len() <= MAX_CONNECTOR && !k.contains(' '), "{k}");
+        }
+    }
+
+    /// After a restart Windows gives other LUIDs, other source names and another order;
+    /// the case of a device path means nothing to it.
+    #[test]
+    fn a_key_survives_a_restart() {
+        let mut again = seen();
+        again.target.adapter = AdapterId(0x9_9999);
+        again.source = r"\\.\DISPLAY7".into();
+        again.path = again.path.to_lowercase();
+        again.output = output(-1920, 0, 1920, 1080, 96);
+        assert_eq!(key(again), key(seen()));
+        // A setting in the monitor's menu changed the modes it offers.
+        let mut again = seen();
+        let edid = again.edid.as_mut().unwrap();
+        edid[54] ^= 0xFF;
+        edid[126] = 1;
+        edid.resize(256, 7);
+        assert_eq!(key(again), key(seen()));
+    }
+
+    /// In another port the key is another one, and what the display says of itself is
+    /// not: the core finds it by that.
+    #[test]
+    fn in_another_port_the_display_is_known_by_its_edid() {
+        let moved = Seen {
+            path: path("DELA0EC", 4354),
+            ..seen()
+        };
+        assert_ne!(key(moved.clone()), key(seen()));
+        assert_eq!(one(moved).edid, one(seen()).edid);
+        assert_eq!(one(seen()).edid.as_deref(), Some("DEL DELL U2720Q 8XYZ123"));
+    }
+
+    #[test]
+    fn another_monitor_of_the_model_in_the_same_port_has_another_key() {
+        let other = Seen {
+            edid: Some(dell(810_635_349, "8XYZ124")),
+            ..seen()
+        };
+        assert_ne!(key(other), key(seen()));
+    }
+
+    #[test]
+    fn monitors_with_the_same_edid_differ_by_their_ports() {
+        let twin = Seen {
+            target: target(4354),
+            path: path("DELA0EC", 4354),
+            output: output(3840, 0, 3840, 2160, 192),
+            primary: false,
+            ..seen()
+        };
+        let desk = desk(&[seen(), twin]);
+        assert_eq!(desk.outputs().len(), 2);
+        let physical = desk.physical();
+        assert_eq!(physical[0].edid, physical[1].edid);
+        assert_ne!(physical[0].key, physical[1].key);
+    }
+
+    #[test]
+    fn a_monitor_without_a_serial_number_or_an_edid_has_a_key() {
+        // Serial 0 is none: the model is all it says.
+        let nameless = Seen {
+            edid: Some(edid(DEL, 0xA0EC, 0, &[])),
+            name: String::new(),
+            ..seen()
+        };
+        let d = one(nameless);
+        assert!(d.key.as_str().starts_with("DELA0EC-"));
+        assert_eq!(d.edid.as_deref(), Some("DEL A0EC"));
+        // The number, where there is no text.
+        let numbered = Seen {
+            edid: Some(edid(DEL, 0xA0EC, 42, &[])),
+            ..seen()
+        };
+        assert_eq!(one(numbered).edid.as_deref(), Some("DEL A0EC 42"));
+
+        let silent = |uid| Seen {
+            edid: None,
+            name: String::new(),
+            path: path("Default_Monitor", uid),
+            ..seen()
+        };
+        let d = one(silent(1));
+        assert_eq!(d.key.as_str().len(), "MON-1a2b3c4d".len());
+        assert!(d.key.as_str().starts_with("MON-"));
+        assert_eq!(d.edid, None);
+        assert_eq!(d.label, "DISPLAY1");
+        assert_eq!(key(silent(1)), key(silent(1)));
+        assert_ne!(key(silent(1)), key(silent(2)));
+    }
+
+    /// Windows has no monitor for an output forced on: its adapter and target tell it.
+    #[test]
+    fn an_output_without_a_monitor_has_a_key() {
+        let bare = |id| Seen {
+            target: target(id),
+            path: String::new(),
+            edid: None,
+            ..seen()
+        };
+        assert_ne!(key(bare(1)), key(bare(2)));
+        let mut again = bare(1);
+        again.target.adapter = AdapterId(5);
+        assert_eq!(key(again), key(bare(1)));
+    }
+
+    #[test]
+    fn our_monitors_are_known_by_the_driver_or_their_serial() {
+        let d = one(ours(7));
+        assert_eq!(d.kind, Kind::Ours(ScreenId::saved(7)));
+        // As the driver's answer says, before Windows has the EDID.
+        let early = Seen {
+            edid: None,
+            ..ours(7)
+        };
+        let made = HashMap::from([(target(256), ScreenId::saved(7))]);
+        let d = Desk::new(std::slice::from_ref(&early), &made).0.remove(0);
+        assert_eq!(d.kind, Kind::Ours(ScreenId::saved(7)));
+        assert_eq!(d.key.as_str(), "PSR0001-7");
+        // Without either it is a virtual one all the same, never the PC's.
+        assert_eq!(one(early).kind, Kind::Virtual);
+        assert_eq!(one(ours(0)).kind, Kind::Virtual);
+        // Another product of the same code is not ours.
+        let other = Seen {
+            edid: Some(edid(PSR, 2, 7, &[])),
+            ..ours(7)
+        };
+        assert_eq!(one(other).kind, Kind::Virtual);
+    }
+
+    /// Virtual display drivers are devices software made, whatever connector they say.
+    #[test]
+    fn foreign_virtual_monitors_are_told_by_their_adapter() {
+        let on = |adapter: &str, technology| {
+            one(Seen {
+                adapter: Some(adapter.into()),
+                technology,
+                ..seen()
+            })
+            .kind
+        };
+        const PC: Kind = Kind::Physical { builtin: false };
+        assert_eq!(on(ROOT, 5), Kind::Virtual);
+        assert_eq!(on(r"root\display\0003", 16), Kind::Virtual);
+        assert_eq!(on(r"SWD\REMOTEDISPLAYENUM\X", 5), Kind::Virtual);
+        assert_eq!(on(PCI, 17), Kind::Virtual);
+        // Real ones: a card, a USB dock, a virtual machine's screen, Windows' own basic
+        // driver (a root device too), a television over Miracast.
+        assert_eq!(on(PCI, 5), PC);
+        assert_eq!(on(r"USB\VID_17E9&PID_6000\A", 16), PC);
+        assert_eq!(on(r"VMBUS\{DA0A7802}\5&1", 0), PC);
+        assert_eq!(on(r"ROOT\BASICDISPLAY\0000", -1), PC);
+        assert_eq!(on(r"SWD\X\Y", 15), PC);
+        // A device whose name only begins like that.
+        assert_eq!(on(r"ROOTS\X\Y", 5), PC);
+        // Not known: shown rather than lost.
+        let unknown = Seen {
+            adapter: None,
+            ..seen()
+        };
+        assert_eq!(one(unknown).kind, PC);
+    }
+
+    #[test]
+    fn a_laptops_panel_is_built_in() {
+        for technology in [6, 11, 13, i32::MIN] {
+            let d = one(Seen {
+                technology,
+                ..seen()
+            });
+            assert_eq!(d.kind, Kind::Physical { builtin: true }, "{technology}");
+        }
+    }
+
+    /// A laptop with a panel at 200 %, a monitor of ours and a foreign virtual one.
+    fn laptop() -> Desk {
+        let panel = Seen {
+            technology: i32::MIN,
+            target: target(1),
+            path: path("BOE0A1B", 1),
+            name: String::new(),
+            source: r"\\.\DISPLAY1".into(),
+            edid: Some(edid([0x09, 0xE5], 0x0A1B, 0, &[])),
+            output: output(0, 0, 3840, 2160, 192),
+            ..seen()
+        };
+        let dell = Seen {
+            output: output(3840, 0, 3840, 2160, 144),
+            primary: false,
+            ..seen()
+        };
+        let prostir = Seen {
+            output: output(-2560, 0, 2560, 1440, 96),
+            primary: false,
+            ..ours(3)
+        };
+        let foreign = Seen {
+            target: target(9),
+            adapter: Some(ROOT.into()),
+            path: path("MTT1337", 9),
+            edid: Some(edid([0x36, 0x94], 0x1337, 1, &[])),
+            output: output(0, 2160, 1920, 1080, 96),
+            primary: false,
+            ..seen()
+        };
+        desk(&[panel, dell, prostir, foreign])
+    }
+
+    #[test]
+    fn the_core_hears_of_every_output_in_logical_pixels() {
+        let desk = laptop();
+        // Each with what the display configuration calls it, for the calls to come.
+        for d in desk.displays() {
+            let ours = d.key.as_str() == "PSR0001-3";
+            assert_eq!(d.target == target(256), ours, "{}", d.key);
+        }
+        let outputs = desk.outputs();
+        assert_eq!(outputs.len(), 4);
+        let at = |start: &str| {
+            let (_, g) = outputs
+                .iter()
+                .find(|(k, _)| k.as_str().starts_with(start))
+                .unwrap();
+            (g.x, g.y, g.w, g.h, g.priority, g.is_virtual)
+        };
+        assert_eq!(at("BOE0A1B"), (0, 0, 1920, 1080, Some(1), false));
+        assert_eq!(at("DELA0EC"), (1920, 0, 2560, 1440, None, false));
+        assert_eq!(at("PSR0001-3"), (-2560, 0, 2560, 1440, None, true));
+        assert_eq!(at("MTT1337"), (0, 1080, 1920, 1080, None, true));
+        assert!(outputs.values().all(|g| g.enabled));
+    }
+
+    #[test]
+    fn the_pcs_displays_are_the_external_ones_then_the_panel() {
+        let physical = laptop().physical();
+        let said: Vec<_> = physical
+            .iter()
+            .map(|p| (p.label.as_str(), p.builtin, p.size, p.default))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("DELL U2720Q", false, Some((3840, 2160)), true),
+                ("DISPLAY1", true, Some((3840, 2160)), false),
+            ]
+        );
+        assert!(desk(&[]).physical().is_empty());
+    }
+
+    #[test]
+    fn the_mouse_is_found_on_its_output() {
+        let desk = laptop();
+        assert_eq!(desk.logical_point(100, 100), Some((50, 50)));
+        // On the display at 150 %.
+        assert_eq!(desk.logical_point(3840 + 150, 300), Some((2020, 200)));
+        assert_eq!(desk.logical_point(-2560, 1439), Some((-2560, 1439)));
+        assert_eq!(desk.logical_point(-2561, 0), None);
+    }
+
+    #[test]
+    fn an_adapters_luid_is_one_number() {
+        assert_eq!(adapter_id(0x1_2345, 0), AdapterId(0x1_2345));
+        assert_eq!(adapter_id(0, 1), AdapterId(1 << 32));
+        assert_eq!(adapter_id(u32::MAX, -1), AdapterId(u64::MAX));
+    }
+}
