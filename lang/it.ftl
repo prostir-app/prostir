@@ -298,6 +298,13 @@ pc-windows-the-lock-is-not-this-users = Un altro programma occupa il nome del bl
 
 pc-windows-does-not-run-yet = Prostir non funziona ancora su Windows
 
+## src/platform/windows/steps.rs
+
+# $scale (Number): the scale asked for, $now (Number): the scale the monitor has, both in percent
+pc-windows-scale-not-changed = Windows non ha cambiato la scala del monitor a { $scale }%. Ora è { $now }%.
+# $max (Number): the largest scale, $now (Number): the scale the monitor has, both in percent
+pc-windows-scale-too-large = Windows consente a questo monitor una scala massima del { $max }%. Ora è { $now }%.
+
 ## src/platform/windows/system.rs
 
 pc-windows-no-screenshots-yet = Su Windows gli screenshot non si fanno ancora
