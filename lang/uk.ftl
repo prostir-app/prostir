@@ -296,6 +296,15 @@ pc-windows-the-lock-is-not-this-users = Інша програма зайняла
 
 pc-windows-does-not-run-yet = Prostir ще не працює у Windows
 
+## src/platform/windows/steps.rs
+
+# $scale (Number): the scale asked for, $now (Number): the scale the monitor has, both in percent
+pc-windows-scale-not-changed = Windows не змінила масштаб монітора на { $scale } %. Зараз він { $now } %.
+# $scale (Number): the scale asked for in percent; the one the monitor has could not be read
+pc-windows-scale-not-changed-now-unknown = Windows не змінила масштаб монітора на { $scale } %.
+# $max (Number): the largest scale, $now (Number): the scale the monitor has, both in percent
+pc-windows-scale-too-large = Windows дає цьому монітору масштаб щонайбільше { $max } %. Зараз він { $now } %.
+
 ## src/platform/windows/system.rs
 
 pc-windows-no-screenshots-yet = У Windows Prostir ще не робить знімків моніторів

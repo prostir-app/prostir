@@ -169,7 +169,8 @@ fn see(path: &DISPLAYCONFIG_PATH_INFO, name: &str, monitors: &[Monitor]) -> Opti
 }
 
 /// The paths from a source to a monitor that are on, and their modes.
-fn active_paths() -> io::Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
+pub(super) fn active_paths()
+-> io::Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
     let error = |code: u32| io::Error::from_raw_os_error(code.cast_signed());
     for _ in 0..TRIES {
         let (mut path_count, mut mode_count) = (0, 0);
@@ -244,8 +245,9 @@ fn source_place(
 ///
 /// # Safety
 /// A `#[repr(C)]` structure that starts with a `DISPLAYCONFIG_DEVICE_INFO_HEADER`, is
-/// valid whatever its bytes are, and is the one Windows documents for `TYPE`.
-unsafe trait Info: Default {
+/// valid whatever its bytes are, and is the one Windows documents for `TYPE`, or, for a
+/// type it does not document, says in the comment of the `impl` how its layout is known.
+pub(super) unsafe trait Info: Default {
     const TYPE: DISPLAYCONFIG_DEVICE_INFO_TYPE;
 }
 
@@ -266,7 +268,7 @@ unsafe impl Info for DISPLAYCONFIG_ADAPTER_NAME {
 
 /// What Windows says of the source or target `id` of `adapter`; its code where it says
 /// nothing, as of one it no longer has.
-fn ask<T: Info>(adapter: LUID, id: u32) -> Result<T, u32> {
+pub(super) fn ask<T: Info>(adapter: LUID, id: u32) -> Result<T, u32> {
     const { assert!(size_of::<T>() >= size_of::<DISPLAYCONFIG_DEVICE_INFO_HEADER>()) };
     let mut info = T::default();
     let header = (&raw mut info).cast::<DISPLAYCONFIG_DEVICE_INFO_HEADER>();
@@ -290,15 +292,15 @@ fn ask<T: Info>(adapter: LUID, id: u32) -> Result<T, u32> {
 }
 
 /// A monitor as the rest of Windows sees it.
-struct Monitor {
+pub(super) struct Monitor {
     /// The name of its picture's source.
-    name: String,
-    output: Output,
+    pub(super) name: String,
+    pub(super) output: Output,
     primary: bool,
 }
 
 /// The monitors of the desktop, and whether none was gone before it was asked about.
-fn monitors() -> io::Result<(Vec<Monitor>, bool)> {
+pub(super) fn monitors() -> io::Result<(Vec<Monitor>, bool)> {
     /// Keeps `monitor` in the list `list` points to.
     unsafe extern "system" fn keep(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
         // SAFETY: the address of the list below, which nothing else uses during

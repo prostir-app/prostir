@@ -134,7 +134,7 @@ use windows::Os as Here;
 pub use windows::*;
 
 // The parts of Windows that are only rules (names, which adapters count, what asks to
-// quit, which output is which, pixels): declared here, so that their tests run on every
+// quit, which output is which, pixels, scales): declared here, so that their tests run on every
 // system.
 #[cfg(any(all(windows, not(feature = "fake-desktop")), test))]
 #[path = "windows/adapters.rs"]
@@ -159,6 +159,13 @@ mod windows_names;
 )]
 #[path = "windows/pixels.rs"]
 pub(crate) mod windows_pixels;
+#[cfg(any(all(windows, not(feature = "fake-desktop")), test))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "for the desktop, which does not connect yet")
+)]
+#[path = "windows/steps.rs"]
+pub(crate) mod windows_steps;
 
 // A desktop inside the process, for the end-to-end tests only (see `fake/mod.rs`). It
 // replaces the whole platform, so a test build never touches the real desktop.

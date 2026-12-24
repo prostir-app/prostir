@@ -309,6 +309,15 @@ pc-windows-the-lock-is-not-this-users = Another program holds the name of Prosti
 
 pc-windows-does-not-run-yet = Prostir does not run on Windows yet
 
+## src/platform/windows/steps.rs
+
+# $scale (Number): the scale asked for, $now (Number): the scale the monitor has, both in percent
+pc-windows-scale-not-changed = Windows did not change the monitor's scale to { $scale }%. It is { $now }%.
+# $scale (Number): the scale asked for in percent; the one the monitor has could not be read
+pc-windows-scale-not-changed-now-unknown = Windows did not change the monitor's scale to { $scale }%.
+# $max (Number): the largest scale, $now (Number): the scale the monitor has, both in percent
+pc-windows-scale-too-large = Windows gives this monitor a scale of at most { $max }%. It is { $now }%.
+
 ## src/platform/windows/system.rs
 
 pc-windows-no-screenshots-yet = Screenshots are not taken on Windows yet
