@@ -432,6 +432,45 @@ pub struct Encoder {
     fake_open: bool,
 }
 
+/// A pipeline built for an encoder, before it starts. Dropped here only when the start
+/// fails: its graphics devices then go before the pipeline (the fields drop in order).
+struct Built {
+    devices: gpu::Lease,
+    /// What the capture follows: the pause, and the gate of the frames.
+    paused: Arc<Pause>,
+    sink: gst_app::AppSink,
+    pipeline: gst::Pipeline,
+    backend: Backend,
+    /// Its input's label, for logs.
+    node: String,
+}
+
+/// What an encoder has in common with its pipeline's callbacks and its bus thread; the
+/// fields kept by [`Encoder`] are described there.
+struct Shared {
+    stop: Arc<AtomicBool>,
+    gate: Arc<SourceGate>,
+    /// Nothing encoded yet: an error of the encoder now means it did not open.
+    encoded: Arc<AtomicBool>,
+    resumed: Arc<AtomicBool>,
+    tuning: Arc<Mutex<Tuning>>,
+    /// The frames inside the encoder: noted as they enter it, taken as they leave.
+    probe: Arc<Mutex<Probe>>,
+}
+
+impl Shared {
+    fn new(cfg: &EncoderConfig) -> Self {
+        Self {
+            stop: Arc::default(),
+            gate: Arc::default(),
+            encoded: Arc::default(),
+            resumed: Arc::default(),
+            tuning: Arc::new(Mutex::new(Tuning::new(cfg))),
+            probe: Arc::default(),
+        }
+    }
+}
+
 /// What an encoder is tuned to for the size of its picture: the preset (see
 /// [`EncoderConfig::sharp`]) and the bitrate (see [`EncoderConfig::large_kbps`]), set
 /// again when the size is known or changes, before the encoder takes it.
@@ -797,6 +836,47 @@ impl Encoder {
         gpu: &GpuDevices,
         on_event: impl Fn(EncoderEvent) -> bool + Send + Sync + 'static,
     ) -> Result<Self> {
+        let built = Self::build(input, cfg, gpu)?;
+        let on_event = Arc::new(on_event);
+        let shared = Shared::new(cfg);
+        Self::attach_probes(&built, &shared);
+        Self::attach_sink(&built, &shared, &on_event);
+        let bus_thread = Self::watch_bus(&built, &shared, &on_event)?;
+
+        let restart_on_resume = built.pipeline.by_name("src").is_none();
+        // Built first, so a failed start below stops the bus thread and the pipeline
+        // through Drop instead of leaking them.
+        #[cfg(feature = "fake-desktop")]
+        let fake_open = cfg.backend == Backend::Fake && probe::fake::opens();
+        let encoder = Self {
+            pipeline: built.pipeline,
+            sink: built.sink,
+            stop: shared.stop,
+            paused: built.paused,
+            restart_on_resume,
+            takes_dmabuf: cfg.backend.takes_dmabuf(),
+            bus_thread: Some(bus_thread),
+            gate: shared.gate,
+            kind: (built.backend, adapter),
+            codec: cfg.codec,
+            encoded: shared.encoded,
+            resumed: shared.resumed,
+            note: None,
+            copies: false,
+            devices: built.devices,
+            tuning: shared.tuning,
+            #[cfg(feature = "fake-desktop")]
+            fake_open,
+        };
+        encoder.play()?;
+        Ok(encoder)
+    }
+
+    /// The pipeline for `input` and `cfg`, not started: its elements tuned, the source
+    /// told what it does not say itself, each frame dropped before the encoder counted
+    /// at the gate, and its graphics device from `gpu` (which is to come before the
+    /// pipeline leaves the `NULL` state).
+    fn build(input: &Input, cfg: &EncoderConfig, gpu: &GpuDevices) -> Result<Built> {
         // A card whose converter cannot turn the picture over: the next way is tried
         // (and the note says why this one was not).
         if cfg.rows_up && cfg.backend == Backend::Va && !va_turns_over() {
@@ -839,34 +919,40 @@ impl Encoder {
         // still busy with the frames before, and the oldest is dropped (a frame of a
         // monitor faster than the encoder).
         if let Some(queue) = pipeline.by_name(&queue_name(input)) {
-            let gate = paused.gate().clone();
+            let gate = Arc::clone(paused.gate());
             queue.connect("overrun", false, move |_| {
                 gate.dropped();
                 None
             });
         }
         let devices = gpu.share_with(&pipeline);
+        Ok(Built {
+            devices,
+            paused,
+            sink,
+            pipeline,
+            backend: cfg.backend,
+            node,
+        })
+    }
 
-        let on_event = Arc::new(on_event);
-        // Nothing encoded yet: an error of the encoder now means it did not open.
-        let encoded = Arc::new(AtomicBool::new(false));
-        let resumed = Arc::new(AtomicBool::new(false));
-        let last_size = Mutex::new((0u32, 0u32));
-        let tuning = Arc::new(Mutex::new(Tuning::new(cfg)));
-        let probe = Arc::new(Mutex::new(Probe::default()));
+    /// Watches the frames on their way into the encoder: their format, size and rate,
+    /// which the encoder is tuned for before it takes them, and when each came.
+    fn attach_probes(built: &Built, shared: &Shared) {
         // Frames enter the encoder in order and (no B-frames) leave in order, so a FIFO
         // of arrival times pairs them up despite the encoder rewriting timestamps.
-        if let Some(pad) = pipeline
+        if let Some(pad) = built
+            .pipeline
             .by_name("enc_in")
             .and_then(|e| e.static_pad("sink"))
         {
             // What the frames really come as (GPU buffers or memory, format, layout,
             // rate): said once for each change. The encoder is tuned for their size
             // before it takes them.
-            let node = node.clone();
-            let tuning = tuning.clone();
-            let enc = pipeline.by_name("enc").map(|e| e.downgrade());
-            let gate = paused.gate().clone();
+            let node = built.node.clone();
+            let tuning = Arc::clone(&shared.tuning);
+            let enc = built.pipeline.by_name("enc").map(|e| e.downgrade());
+            let gate = Arc::clone(built.paused.gate());
             pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
                 if let Some(event) = info.event()
                     && let gst::EventView::Caps(c) = event.view()
@@ -902,7 +988,7 @@ impl Encoder {
                 }
                 gst::PadProbeReturn::Ok
             });
-            let probe = probe.clone();
+            let probe = Arc::clone(&shared.probe);
             pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
                 // The memory the picture lies in: a source's keepalive sends the memory
                 // of the frame before again, new pictures come in other memory.
@@ -914,216 +1000,207 @@ impl Encoder {
                 gst::PadProbeReturn::Ok
             });
         }
-        {
-            let on_event = on_event.clone();
-            let node = node.clone();
-            let encoded = encoded.clone();
-            let tuned = tuning.clone();
-            let pause = paused.clone();
-            // An encoder a test asked to break: once it sent a frame, it fails as a
-            // driver can in the middle of a stream.
-            #[cfg(feature = "fake-desktop")]
-            let breaker = pipeline.by_name("enc").map(|e| e.downgrade());
-            #[cfg(feature = "fake-desktop")]
-            let fake = cfg.backend == Backend::Fake;
-            #[cfg(feature = "fake-desktop")]
-            let broke = AtomicBool::new(false);
-            // The memory of this encoder's frames. A frame a session still holds as the
-            // encoder goes (it starts over, or its monitor is gone) outlives the pool.
-            let mut pool = FramePool::default();
-            sink.set_callbacks(
-                gst_app::AppSinkCallbacks::builder()
-                    .new_sample(move |sink| {
-                        let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                        encoded.store(true, Ordering::Relaxed);
-                        if let Some(info) =
-                            sample.caps().and_then(|c| c.structure(0)).and_then(|s| {
-                                Some((
-                                    s.get::<i32>("width").ok()? as u32,
-                                    s.get::<i32>("height").ok()? as u32,
-                                ))
-                            })
-                        {
-                            let mut last = last_size.lock().unwrap();
-                            if *last != info {
-                                *last = info;
-                                let (kbps, sharpens) = {
-                                    let tuned = tuned.lock().unwrap();
-                                    (tuned.kbps, tuned.sharpens())
-                                };
-                                if on_event(EncoderEvent::Size {
-                                    width: info.0,
-                                    height: info.1,
-                                    kbps,
-                                    sharpens,
-                                }) {
-                                    request_keyframe(sink, &pause);
-                                }
-                            }
-                        }
-                        let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
-                        let keyframe = !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT);
-                        let pts_us = buffer.pts().map_or(0, gst::ClockTime::useconds);
-                        let timing = probe.lock().unwrap().left(&node);
-                        let data = pool
-                            .fill(buffer.size(), Instant::now(), |to| copy_out(buffer, to))
-                            .map_err(|_| gst::FlowError::Error)?;
-                        if on_event(EncoderEvent::Frame {
-                            pts_us,
-                            keyframe,
-                            data,
-                            timing,
-                        }) {
-                            request_keyframe(sink, &pause);
-                        }
-                        #[cfg(feature = "fake-desktop")]
-                        if let Some(enc) = breaker.as_ref().and_then(gst::glib::WeakRef::upgrade)
-                            && !broke.load(Ordering::Relaxed)
-                            && crate::platform::encoder_breaks(&node, fake)
-                        {
-                            broke.store(true, Ordering::Relaxed);
-                            gst::element_error!(
-                                enc,
-                                gst::StreamError::Encode,
-                                ("broken on purpose (break-encoder)")
-                            );
-                        }
-                        Ok(gst::FlowSuccess::Ok)
-                    })
-                    .build(),
-            );
-        }
+    }
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let gate = Arc::new(SourceGate::default());
-        let bus = pipeline
-            .bus()
-            .ok_or_else(|| anyhow!("pipeline without bus"))?;
-        let bus_thread = {
-            let stop = stop.clone();
-            let encoded = encoded.clone();
-            let resumed = resumed.clone();
-            let gate = gate.clone();
-            bus::spawn(
-                format!("gst-bus-{node}"),
-                Arc::clone(&on_event),
-                move |on_event| {
-                    // Sleeps until a message comes: dropping the encoder posts one.
-                    while !stop.load(Ordering::Relaxed) {
-                        let Some(msg) = bus.timed_pop(gst::ClockTime::NONE) else {
-                            // The bus is flushing while the pipeline restarts: no message
-                            // can come, so not a loop on the spot.
-                            std::thread::sleep(std::time::Duration::from_millis(100));
-                            continue;
-                        };
-                        match msg.view() {
-                            gst::MessageView::Error(e) => {
-                                let text = format!("{} ({:?})", e.error(), e.debug());
-                                // The source (an element taking nothing in) lost its
-                                // resource (its stream, a file): not the encoder's
-                                // doing. Not a stream error (not negotiated, the
-                                // data flow stopped), which may well be the encoder's.
-                                let by_source = e.error().is::<gst::ResourceError>()
-                                    && msg
-                                        .src()
-                                        .and_then(|s| s.downcast_ref::<gst::Element>())
-                                        .is_some_and(|e| e.sink_pads().is_empty());
-                                if by_source {
-                                    gate.failed.store(true, Ordering::Relaxed);
-                                    let mut state = gate.state.lock().unwrap();
-                                    if !state.0 {
-                                        warn!("encoder for {node}: its source failed: {text}");
-                                        state.1 = Some(text);
-                                        gate.came.notify_all();
-                                        break;
-                                    }
-                                    // After the start, once the stream flowed: its stream
-                                    // is gone. Before its first frame it may as well be
-                                    // the encoder that the source could not agree with
-                                    // (a format, a modifier): that goes on as a failure.
-                                    drop(state);
-                                    if encoded.load(Ordering::Relaxed) {
-                                        warn!("encoder for {node}: its source is gone: {text}");
-                                        on_event(EncoderEvent::SourceLost(text));
-                                        break;
-                                    }
-                                }
-                                // The encoder (or its converter) before its first frame:
-                                // it did not open, and another encoder may.
-                                let by_encoder = msg
-                                    .src()
-                                    .is_some_and(|s| matches!(s.name().as_str(), "enc" | "enc_in"));
-                                if by_encoder && !encoded.load(Ordering::Relaxed) {
-                                    warn!("encoder for {node} did not open: {text}");
-                                    let error = e.error();
-                                    on_event(EncoderEvent::Unopened(NotOpened {
-                                        why: error.to_string(),
-                                        short: short_of_sessions(Some(&error), &text),
-                                        resumed: resumed.load(Ordering::Relaxed),
-                                    }));
-                                } else {
-                                    error!("encoder for {node}: {text}");
-                                    on_event(EncoderEvent::Failed(text));
-                                }
-                                break;
+    /// Gives the sink the callback that takes each encoded frame, on GStreamer's thread:
+    /// the size first and whenever it changes, then the frame in memory of its own.
+    fn attach_sink<F>(built: &Built, shared: &Shared, on_event: &Arc<F>)
+    where
+        F: Fn(EncoderEvent) -> bool + Send + Sync + 'static,
+    {
+        let on_event = Arc::clone(on_event);
+        let node = built.node.clone();
+        let encoded = Arc::clone(&shared.encoded);
+        let tuned = Arc::clone(&shared.tuning);
+        let pause = Arc::clone(&built.paused);
+        let probe = Arc::clone(&shared.probe);
+        let last_size = Mutex::new((0u32, 0u32));
+        // An encoder a test asked to break: once it sent a frame, it fails as a
+        // driver can in the middle of a stream.
+        #[cfg(feature = "fake-desktop")]
+        let breaker = built.pipeline.by_name("enc").map(|e| e.downgrade());
+        #[cfg(feature = "fake-desktop")]
+        let fake = built.backend == Backend::Fake;
+        #[cfg(feature = "fake-desktop")]
+        let broke = AtomicBool::new(false);
+        // The memory of this encoder's frames. A frame a session still holds as the
+        // encoder goes (it starts over, or its monitor is gone) outlives the pool.
+        let mut pool = FramePool::default();
+        built.sink.set_callbacks(
+            gst_app::AppSinkCallbacks::builder()
+                .new_sample(move |sink| {
+                    let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                    encoded.store(true, Ordering::Relaxed);
+                    if let Some(info) = sample.caps().and_then(|c| c.structure(0)).and_then(|s| {
+                        Some((
+                            s.get::<i32>("width").ok()? as u32,
+                            s.get::<i32>("height").ok()? as u32,
+                        ))
+                    }) {
+                        let mut last = last_size.lock().unwrap();
+                        if *last != info {
+                            *last = info;
+                            let (kbps, sharpens) = {
+                                let tuned = tuned.lock().unwrap();
+                                (tuned.kbps, tuned.sharpens())
+                            };
+                            if on_event(EncoderEvent::Size {
+                                width: info.0,
+                                height: info.1,
+                                kbps,
+                                sharpens,
+                            }) {
+                                request_keyframe(sink, &pause);
                             }
-                            gst::MessageView::Warning(w) => {
-                                warn!("encoder for {node}: {}", w.error());
-                            }
-                            // Only a source ends the stream (the desktop's stream of
-                            // the output ended); before the first frame, as above.
-                            gst::MessageView::Eos(_) => {
-                                let why = "stream ended".to_owned();
-                                on_event(if encoded.load(Ordering::Relaxed) {
-                                    EncoderEvent::SourceLost(why)
-                                } else {
-                                    EncoderEvent::Failed(why)
-                                });
-                                break;
-                            }
-                            _ => {}
                         }
                     }
-                },
-            )?
-        };
+                    let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
+                    let keyframe = !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT);
+                    let pts_us = buffer.pts().map_or(0, gst::ClockTime::useconds);
+                    let timing = probe.lock().unwrap().left(&node);
+                    let data = pool
+                        .fill(buffer.size(), Instant::now(), |to| copy_out(buffer, to))
+                        .map_err(|_| gst::FlowError::Error)?;
+                    if on_event(EncoderEvent::Frame {
+                        pts_us,
+                        keyframe,
+                        data,
+                        timing,
+                    }) {
+                        request_keyframe(sink, &pause);
+                    }
+                    #[cfg(feature = "fake-desktop")]
+                    if let Some(enc) = breaker.as_ref().and_then(gst::glib::WeakRef::upgrade)
+                        && !broke.load(Ordering::Relaxed)
+                        && crate::platform::encoder_breaks(&node, fake)
+                    {
+                        broke.store(true, Ordering::Relaxed);
+                        gst::element_error!(
+                            enc,
+                            gst::StreamError::Encode,
+                            ("broken on purpose (break-encoder)")
+                        );
+                    }
+                    Ok(gst::FlowSuccess::Ok)
+                })
+                .build(),
+        );
+    }
 
-        let restart_on_resume = pipeline.by_name("src").is_none();
-        // Built first, so a failed start below stops the bus thread and the pipeline
-        // through Drop instead of leaking them.
+    /// Starts the thread that reads the pipeline's bus until the encoder stops, and tells
+    /// its owner what it reads there: a failure, or the end of the source.
+    fn watch_bus<F>(built: &Built, shared: &Shared, on_event: &Arc<F>) -> Result<JoinHandle<()>>
+    where
+        F: Fn(EncoderEvent) -> bool + Send + Sync + 'static,
+    {
+        let bus = built
+            .pipeline
+            .bus()
+            .ok_or_else(|| anyhow!("pipeline without bus"))?;
+        let node = built.node.clone();
+        let stop = Arc::clone(&shared.stop);
+        let encoded = Arc::clone(&shared.encoded);
+        let resumed = Arc::clone(&shared.resumed);
+        let gate = Arc::clone(&shared.gate);
+        let thread = bus::spawn(
+            format!("gst-bus-{node}"),
+            Arc::clone(on_event),
+            move |on_event| {
+                // Sleeps until a message comes: dropping the encoder posts one.
+                while !stop.load(Ordering::Relaxed) {
+                    let Some(msg) = bus.timed_pop(gst::ClockTime::NONE) else {
+                        // The bus is flushing while the pipeline restarts: no message
+                        // can come, so not a loop on the spot.
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        continue;
+                    };
+                    match msg.view() {
+                        gst::MessageView::Error(e) => {
+                            let text = format!("{} ({:?})", e.error(), e.debug());
+                            // The source (an element taking nothing in) lost its
+                            // resource (its stream, a file): not the encoder's
+                            // doing. Not a stream error (not negotiated, the
+                            // data flow stopped), which may well be the encoder's.
+                            let by_source = e.error().is::<gst::ResourceError>()
+                                && msg
+                                    .src()
+                                    .and_then(|s| s.downcast_ref::<gst::Element>())
+                                    .is_some_and(|e| e.sink_pads().is_empty());
+                            if by_source {
+                                gate.failed.store(true, Ordering::Relaxed);
+                                let mut state = gate.state.lock().unwrap();
+                                if !state.0 {
+                                    warn!("encoder for {node}: its source failed: {text}");
+                                    state.1 = Some(text);
+                                    gate.came.notify_all();
+                                    break;
+                                }
+                                // After the start, once the stream flowed: its stream
+                                // is gone. Before its first frame it may as well be
+                                // the encoder that the source could not agree with
+                                // (a format, a modifier): that goes on as a failure.
+                                drop(state);
+                                if encoded.load(Ordering::Relaxed) {
+                                    warn!("encoder for {node}: its source is gone: {text}");
+                                    on_event(EncoderEvent::SourceLost(text));
+                                    break;
+                                }
+                            }
+                            // The encoder (or its converter) before its first frame:
+                            // it did not open, and another encoder may.
+                            let by_encoder = msg
+                                .src()
+                                .is_some_and(|s| matches!(s.name().as_str(), "enc" | "enc_in"));
+                            if by_encoder && !encoded.load(Ordering::Relaxed) {
+                                warn!("encoder for {node} did not open: {text}");
+                                let error = e.error();
+                                on_event(EncoderEvent::Unopened(NotOpened {
+                                    why: error.to_string(),
+                                    short: short_of_sessions(Some(&error), &text),
+                                    resumed: resumed.load(Ordering::Relaxed),
+                                }));
+                            } else {
+                                error!("encoder for {node}: {text}");
+                                on_event(EncoderEvent::Failed(text));
+                            }
+                            break;
+                        }
+                        gst::MessageView::Warning(w) => {
+                            warn!("encoder for {node}: {}", w.error());
+                        }
+                        // Only a source ends the stream (the desktop's stream of
+                        // the output ended); before the first frame, as above.
+                        gst::MessageView::Eos(_) => {
+                            let why = "stream ended".to_owned();
+                            on_event(if encoded.load(Ordering::Relaxed) {
+                                EncoderEvent::SourceLost(why)
+                            } else {
+                                EncoderEvent::Failed(why)
+                            });
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            },
+        )?;
+        Ok(thread)
+    }
+
+    /// Starts the pipeline. An error is that of the start: the caller drops the encoder,
+    /// which stops what runs.
+    fn play(&self) -> Result<()> {
         #[cfg(feature = "fake-desktop")]
-        let fake_open = cfg.backend == Backend::Fake && probe::fake::opens();
-        let encoder = Self {
-            pipeline,
-            sink,
-            stop,
-            paused,
-            restart_on_resume,
-            takes_dmabuf: cfg.backend.takes_dmabuf(),
-            bus_thread: Some(bus_thread),
-            gate,
-            kind: (cfg.backend, adapter),
-            codec: cfg.codec,
-            encoded,
-            resumed,
-            note: None,
-            copies: false,
-            devices,
-            tuning,
-            #[cfg(feature = "fake-desktop")]
-            fake_open,
-        };
-        #[cfg(feature = "fake-desktop")]
-        if fake_open {
+        if self.fake_open {
             probe::fake::OPEN.fetch_add(1, Ordering::Relaxed);
         }
-        let started = encoder.pipeline.set_state(gst::State::Playing);
+        let started = self.pipeline.set_state(gst::State::Playing);
         // A source that failed is its own failure, at once (the encoder is dropped
         // without waiting for it to stop: see `Drop`).
         let failed = {
-            let mut state = encoder.gate.state.lock().unwrap();
+            let mut state = self.gate.state.lock().unwrap();
             if started.is_err() && state.1.is_none() {
-                state = encoder
+                state = self
                     .gate
                     .came
                     .wait_timeout_while(state, SOURCE_SAYS, |s| s.1.is_none())
@@ -1140,9 +1217,9 @@ impl Encoder {
         // One more fake hardware encoder than it opens says so, as a real one does once
         // it has the first frame's format.
         #[cfg(feature = "fake-desktop")]
-        if cfg.backend == Backend::Fake
-            && !fake_open
-            && let Some(enc) = encoder.pipeline.by_name("enc")
+        if self.kind.0 == Backend::Fake
+            && !self.fake_open
+            && let Some(enc) = self.pipeline.by_name("enc")
         {
             gst::element_error!(
                 enc,
@@ -1150,7 +1227,7 @@ impl Encoder {
                 ("no more encoder sessions")
             );
         }
-        Ok(encoder)
+        Ok(())
     }
 
     /// The encoder it runs, to count sessions by.
