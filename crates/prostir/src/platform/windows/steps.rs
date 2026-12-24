@@ -326,16 +326,18 @@ mod tests {
 
     impl Calls for Monitor {
         fn real(&mut self) -> Option<Dpi> {
-            (!self.gone).then(|| self.custom.unwrap_or(dpi(self.percent())))
+            (!self.gone).then(|| self.custom.unwrap_or_else(|| dpi(self.percent())))
         }
 
         fn relative(&mut self) -> Result<Relative, u32> {
             self.reads += 1;
-            self.says.unwrap_or(Ok(relative(
-                -self.recommended,
-                self.now - self.recommended,
-                self.largest - self.recommended,
-            )))
+            self.says.unwrap_or_else(|| {
+                Ok(relative(
+                    -self.recommended,
+                    self.now - self.recommended,
+                    self.largest - self.recommended,
+                ))
+            })
         }
 
         fn set(&mut self, step: i32) -> Result<(), u32> {
