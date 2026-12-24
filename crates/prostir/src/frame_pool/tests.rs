@@ -196,3 +196,25 @@ fn any_order_of_holding_keeps_bytes_and_bounds() {
         assert!(pool.kept.len() <= BUFFERS && capacity(&pool) <= BYTES);
     }
 }
+
+/// A frame that cannot be kept beside the buffers held costs no free one: the small
+/// buffers stay for the frames after it.
+#[test]
+fn a_frame_that_cannot_be_kept_lets_none_go() {
+    let mut pool = FramePool::default();
+    let now = Instant::now();
+    let _held: Vec<_> = (0..3).map(|n| frame(&mut pool, 4 << 20, n, now)).collect();
+    let small: Vec<_> = (0..8).map(|_| frame(&mut pool, 1_000, 1, now)).collect();
+    drop(small);
+    assert_eq!(pool.kept.len(), 3 + 8);
+    let large = frame(&mut pool, 5 << 20, 2, now);
+    assert_eq!(large.len(), 5 << 20);
+    assert_eq!(pool.kept.len(), 3 + 8, "it was not kept, and no other went");
+    // The same with as many buffers held as may be: nothing is free to go anyway.
+    let mut pool = FramePool::default();
+    let _held: Vec<_> = (0..BUFFERS)
+        .map(|_| frame(&mut pool, 1_000, 1, now))
+        .collect();
+    drop(frame(&mut pool, 1_000, 2, now));
+    assert_eq!(pool.kept.len(), BUFFERS);
+}

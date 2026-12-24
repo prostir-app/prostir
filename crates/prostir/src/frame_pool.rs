@@ -27,7 +27,7 @@ use prostir_proto::packet::FrameBytes;
 
 /// The most buffers a pool keeps: more than the frames of 120 ms (what an outbox keeps
 /// of a stream that is late) at 120 frames a second.
-const BUFFERS: usize = 32;
+pub(crate) const BUFFERS: usize = 32;
 /// The most memory a pool keeps: as much as an outbox queues of video.
 const BYTES: usize = 16 << 20;
 /// How long a free buffer stays without being used.
@@ -105,9 +105,16 @@ impl FramePool {
     }
 
     /// Lets go of free buffers, those longest unused first, until one of `capacity` more
-    /// may be kept; `false` if the ones held leave no room for it.
+    /// may be kept; `false`, and none goes, if the ones held leave no room for it.
     fn make_room(&mut self, capacity: usize) -> bool {
-        if capacity > BYTES {
+        let (mut held, mut held_bytes) = (0, 0);
+        for k in &mut self.kept {
+            if k.bytes.refill().is_none() {
+                held += 1;
+                held_bytes += k.capacity;
+            }
+        }
+        if held >= BUFFERS || held_bytes + capacity > BYTES {
             return false;
         }
         loop {
