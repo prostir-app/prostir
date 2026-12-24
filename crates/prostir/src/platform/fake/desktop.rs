@@ -9,7 +9,7 @@
 //! - `resize-sticky Fake-2 320x240`: the same, but only making the output anew does;
 //! - `refuse-scale`: setting the next monitor's scale fails, as `kscreen-doctor` can
 //!   (made with one, or given one in place with a layout: then the whole layout
-//!   fails, as `kscreen-doctor` fails a call);
+//!   fails, as `kscreen-doctor` fails a call); `refuse-scale 2`: the next two;
 //! - `refuse-scale Fake-2 125 Too large for it`: the next scale given to that output in
 //!   place is refused for this reason (none without the words), and it has 125 % then;
 //!   the other outputs get theirs;
@@ -57,7 +57,7 @@
 //! by `;` (an empty EDID: the display says nothing), all plugged in at the start.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -170,9 +170,16 @@ impl CursorSource for FakeCursor {
     }
 }
 
-/// The next scale the platform layer sets is not set (`refuse-scale`), as when
-/// `kscreen-doctor` fails.
-static REFUSE_SCALE: AtomicBool = AtomicBool::new(false);
+/// How many of the next scales the platform layer sets are not set (`refuse-scale`), as
+/// when `kscreen-doctor` fails.
+static REFUSE_SCALE: AtomicU32 = AtomicU32::new(0);
+
+/// Whether the scale about to be set is one of those.
+fn scale_fails() -> bool {
+    REFUSE_SCALE
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        .is_ok()
+}
 
 /// What becomes of the next scale given to an output in place (`refuse-scale NAME`).
 struct Refusal {
@@ -365,7 +372,7 @@ impl Desktop for FakeDesktop {
         info!("fake desktop: created {name} ({spec})");
         let listed = self.layout.lock().unwrap().get(&name).map(|g| (g.w, g.h));
         if needs_scale(spec, listed) {
-            if REFUSE_SCALE.swap(false, Ordering::Relaxed) {
+            if scale_fails() {
                 warn!("fake desktop: setting the scale of {name} failed");
             } else {
                 set_scale(&self.layout, &name, (spec.w, spec.h), spec.factor());
@@ -462,7 +469,7 @@ impl Desktop for FakeDesktop {
     fn place(&mut self, plan: &DeskPlan, _current: &Outputs) -> Result<Vec<ScaleRefused>> {
         super::hang("place");
         // New scales first, in the same call, as `kscreen-doctor` takes them.
-        if !plan.scales.is_empty() && REFUSE_SCALE.swap(false, Ordering::Relaxed) {
+        if !plan.scales.is_empty() && scale_fails() {
             anyhow::bail!("fake desktop: the scales {:?} were refused", plan.scales);
         }
         let mut refused = Vec::new();
@@ -870,8 +877,13 @@ fn command(line: &str) -> Result<()> {
         return Ok(());
     }
     if let ["refuse-scale"] = words[..] {
-        REFUSE_SCALE.store(true, Ordering::Relaxed);
+        REFUSE_SCALE.store(1, Ordering::Relaxed);
         info!("fake desktop: the next scale set fails");
+        return Ok(());
+    }
+    if let ["refuse-scale", times] = words[..] {
+        REFUSE_SCALE.store(times.parse()?, Ordering::Relaxed);
+        info!("fake desktop: the next {times} scales set fail");
         return Ok(());
     }
     if let ["refuse-scale", name, now, why @ ..] = &words[..] {

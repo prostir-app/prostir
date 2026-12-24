@@ -546,7 +546,8 @@ is told in their language.
   desktop refused in place is not asked for again while it is the one wanted:
   `Desktop::place` returns it (`ScaleRefused`: the monitor, the reason for the person,
   the scale it has), and a desktop that only fails the layout has each scale tried
-  alone. The control loop takes the scale there is and the headsets get one `Problem`;
+  alone, one layout between two looks at the inbox, so a newer state or quitting goes
+  first. The control loop takes the scale there is and the headsets get one `Problem`;
   the other monitors keep their new scales. An encoder that
   does not open moves that output alone to the next encoder. A stream too big for one
   headset fails for that headset only.

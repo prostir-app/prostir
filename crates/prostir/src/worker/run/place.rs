@@ -87,7 +87,8 @@ impl Worker {
 
     /// The monitors whose scale is to change in place with the next layout: made at
     /// another scale than wanted now, the same size and number, on a desktop that
-    /// changes scales in place, and not at a scale the desktop refused.
+    /// changes scales in place, and not at a scale the desktop refused. While there are
+    /// scales to try alone (see [`Worker::place_apart`]), the first of those only.
     pub(super) fn rescales(&self) -> Vec<Rescale> {
         let Some(wanted) = &self.wanted else {
             return Vec::new();
@@ -95,7 +96,8 @@ impl Worker {
         if !self.desktop.caps().scales_in_place {
             return Vec::new();
         }
-        self.slots
+        let mut rescales: Vec<Rescale> = self
+            .slots
             .iter()
             .filter_map(|(id, slot)| {
                 let Made::Monitor { spec, .. } = &slot.made else {
@@ -121,7 +123,21 @@ impl Worker {
                     size: logical_at((spec.width, spec.height), to_percent),
                 })
             })
-            .collect()
+            .collect();
+        if let Some(at) = rescales.iter().position(|r| self.is_tried_alone(r)) {
+            rescales = vec![rescales.swap_remove(at)];
+        }
+        rescales
+    }
+
+    fn is_tried_alone(&self, r: &Rescale) -> bool {
+        self.scale_alone.get(&r.id) == Some(&r.to)
+    }
+
+    /// Whether the desktop took the last layout but there are scales still to give, one
+    /// by one: a layout each, with whatever came for the worker taken in between.
+    pub(super) fn scales_left(&self) -> bool {
+        !self.layout_waits && Instant::now() >= self.layout_retry.0 && !self.rescales().is_empty()
     }
 
     /// The output that is to be primary, where it is ours to pick.
@@ -201,8 +217,7 @@ impl Worker {
         if !self.layout_due || Instant::now() < self.layout_retry.0 || self.wanted.is_none() {
             return;
         }
-        self.begin("placing the outputs");
-        let placed = self.place_now();
+        let placed = self.place_now(true);
         self.end();
         match placed {
             Ok(on_desk) => {
@@ -245,12 +260,15 @@ impl Worker {
     /// `prostir_layout::desk`): the monitors in the headset's rows, the laptop screen
     /// under the main monitor unless the headset placed it, other real displays next
     /// to it and window panels right of everything. The mouse then crosses screens
-    /// where the eyes expect it to. Returns where each output went.
-    fn place_now(&mut self) -> Result<BTreeMap<OutputKey, state::DeskRect>> {
+    /// where the eyes expect it to. Returns where each output went. With `rescale`,
+    /// monitors get the new scales due with it (see [`Worker::rescales`]).
+    fn place_now(&mut self, rescale: bool) -> Result<BTreeMap<OutputKey, state::DeskRect>> {
         let Some(wanted) = self.wanted.clone() else {
             return Ok(BTreeMap::new());
         };
         let layout = &wanted.layout;
+        // A step of its own: a layout before it counts not for how long it takes.
+        self.begin("looking at the outputs");
         let geometries = self.desktop.outputs();
         let mut names: BTreeMap<Out, OutputKey> = self
             .slots
@@ -272,11 +290,8 @@ impl Worker {
         }
         // Monitors whose scale changes in place, with this layout: laid out at the
         // size they get. Only those the desktop lists.
-        let rescales: Vec<Rescale> = self
-            .rescales()
-            .into_iter()
-            .filter(|r| geometries.contains_key(&r.key))
-            .collect();
+        let mut rescales = if rescale { self.rescales() } else { Vec::new() };
+        rescales.retain(|r| geometries.contains_key(&r.key));
         // Only outputs the desktop lists: the others once it does.
         let size = |out: Out| {
             let key = names.get(&out)?;
@@ -404,14 +419,19 @@ impl Worker {
             match refused.iter().find(|no| no.key == r.key) {
                 None => self.rescaled_in_place(r),
                 Some(no) => {
-                    self.refused_in_place(r, no.now, no.why.clone());
+                    let now = no.now.or_else(|| self.listed_scale(r));
+                    if now == Some(r.to) {
+                        self.rescaled_in_place(r);
+                    } else {
+                        self.refused_in_place(r, now, no.why.clone());
+                    }
                     as_planned = false;
                 }
             }
         }
         if !as_planned {
             // The places were for the sizes asked for: laid out for those there are.
-            return self.place_now();
+            return self.place_now(false);
         }
         let on_desk = plan
             .iter()
@@ -432,64 +452,80 @@ impl Worker {
     /// The desktop failed (`e`) a layout with the new scales `rescales` and did not say
     /// what of it: laid out again without them. Where it fails that too, the layout
     /// failed whatever the scales, which are asked for again with the next try. Else
-    /// each is given alone, so one refused counts for its own monitor only.
+    /// each is tried alone, in a layout of its own after this one (see
+    /// [`Worker::scales_left`]); one that fails alone is refused, for its own monitor
+    /// only. So a failure that passes refuses nothing.
     fn place_apart(
         &mut self,
         e: &anyhow::Error,
         rescales: &[Rescale],
     ) -> Result<BTreeMap<OutputKey, state::DeskRect>> {
         warn!("{e:#}: laying the outputs out without the new scales");
-        // Out of the layouts (see `rescales`) until its turn.
-        for r in rescales {
-            self.scale_refused.insert(r.id, r.to);
-        }
-        let mut placed = self.place_now();
-        if let ([only], Ok(_)) = (rescales, &placed) {
-            if self.refused_in_place(only, None, None) {
-                return placed;
-            }
-            return self.place_now();
-        }
-        for r in rescales {
-            // Not asked for: it is with the next try.
-            self.scale_refused.remove(&r.id);
-            if placed.is_ok() {
-                placed = self.place_now();
+        let listed: Vec<Option<u16>> = self.listed_scales(rescales);
+        // Some may have come although the desktop said it failed.
+        for (r, now) in rescales.iter().zip(&listed) {
+            if *now == Some(r.to) {
+                self.rescaled_in_place(r);
             }
         }
-        placed
+        let placed = self.place_now(false)?;
+        for (r, now) in rescales.iter().zip(listed) {
+            if now == Some(r.to) {
+                continue;
+            }
+            if self.is_tried_alone(r) {
+                self.refused_in_place(r, now, None);
+            } else {
+                self.scale_alone.insert(r.id, r.to);
+            }
+        }
+        Ok(placed)
+    }
+
+    /// The scale of each monitor of `rescales` now, by the size the desktop lists it at;
+    /// none where it does not answer.
+    fn listed_scales(&self, rescales: &[Rescale]) -> Vec<Option<u16>> {
+        self.begin("looking at the outputs");
+        let listed = self.desktop.outputs();
+        let scale = |r: &Rescale| {
+            let spec = self.slots.get(&r.id)?.made.spec()?;
+            let g = listed.get(&r.key)?;
+            scale_of((spec.width, spec.height), (g.w, g.h))
+        };
+        rescales.iter().map(scale).collect()
+    }
+
+    fn listed_scale(&self, r: &Rescale) -> Option<u16> {
+        self.listed_scales(std::slice::from_ref(r)).pop()?
     }
 
     /// Monitor `r` has its new scale.
     fn rescaled_in_place(&mut self, r: &Rescale) {
         info!("{}: {} % in place (was {} %)", r.key, r.to, r.from);
-        self.scale_refused.remove(&r.id);
+        self.scale_alone.remove(&r.id);
         self.stands_at(r.id, r.to);
     }
 
     /// The desktop did not give monitor `r` its new scale, for the reason `why` where it
-    /// has one for the person: the monitor stands at `now`, as the desktop says, else at
-    /// the scale its size in the desktop's list gives, else at the one it had. The
-    /// control loop hears of it, and the scale is not asked for again while it is the one
-    /// wanted. Whether it was refused: false where the monitor has it after all.
-    fn refused_in_place(&mut self, r: &Rescale, now: Option<u16>, why: Option<String>) -> bool {
-        let now = now.or_else(|| {
-            let spec = self.slots.get(&r.id)?.made.spec()?;
-            let listed = *self.desktop.outputs().get(&r.key)?;
-            scale_of((spec.width, spec.height), (listed.w, listed.h))
-        });
-        if now == Some(r.to) {
-            self.rescaled_in_place(r);
-            return false;
-        }
+    /// has one for the person: the monitor stands at `now`, else, where the desktop does
+    /// not say, at the one it had as far as is known. The control loop hears of it, and
+    /// the scale is not asked for again while it is the one wanted.
+    fn refused_in_place(&mut self, r: &Rescale, now: Option<u16>, why: Option<String>) {
         // One no monitor of Prostir's can have (`MonitorSpec::validate`) is not taken.
-        let percent = now.filter(|p| (50..=400).contains(p)).unwrap_or(r.from);
+        let now = now.filter(|p| (50..=400).contains(p));
+        let percent = now.unwrap_or(r.from);
         warn!(
-            "the desktop did not take {} % for {} in place: it has {percent} %{}",
+            "the desktop did not take {} % for {} in place: it has {percent} %{}{}",
             r.to,
             r.key,
+            if now.is_some() {
+                ""
+            } else {
+                " as far as known"
+            },
             why.as_ref().map(|w| format!(" ({w})")).unwrap_or_default()
         );
+        self.scale_alone.remove(&r.id);
         self.scale_refused.insert(r.id, r.to);
         self.stands_at(r.id, percent);
         if let Some(output) = self.slots.get(&r.id).and_then(|s| s.output.as_ref()) {
@@ -499,9 +535,9 @@ impl Worker {
             id: r.id,
             asked: r.to,
             percent,
+            known: now.is_some(),
             why,
         });
-        true
     }
 
     /// Monitor `id` has the scale `percent` since Prostir asked for one: seen at it

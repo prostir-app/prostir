@@ -745,21 +745,32 @@ impl Displays {
                 id,
                 asked,
                 percent,
+                known,
                 why,
             } => {
                 let Some(Screen {
                     kind: ScreenKind::Virtual { spec },
+                    number,
                     ..
                 }) = self.screens.get_mut(&id)
                 else {
                     return DeskNews::None;
                 };
-                let detail = why.unwrap_or_else(|| {
-                    crate::i18n::f(
+                let number = ("number", (*number).into());
+                let scale = ("scale", asked.into());
+                let detail = match why {
+                    Some(why) => {
+                        crate::i18n::f("pc-displays-scale-refused", &[number, ("why", why.into())])
+                    }
+                    None if known => crate::i18n::f(
                         "pc-displays-scale-not-changed",
-                        &[("scale", asked.into()), ("now", percent.into())],
-                    )
-                });
+                        &[number, scale, ("now", percent.into())],
+                    ),
+                    None => crate::i18n::f(
+                        "pc-displays-scale-not-changed-now-unknown",
+                        &[number, scale],
+                    ),
+                };
                 self.router.send_all(&HostMsg::Problem {
                     error: state::ErrorCode::DESKTOP,
                     detail: state::clip(&detail, state::MAX_DETAIL),

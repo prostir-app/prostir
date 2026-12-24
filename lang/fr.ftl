@@ -462,8 +462,12 @@ pc-displays-encoding-is-larger-than-the-headset-decodes = { $w }x{ $h } dépasse
 
 ## src/displays/mod.rs
 
-# $scale (Number): the scale asked for, $now (Number): the scale the monitor has, both in percent
-pc-displays-scale-not-changed = Le bureau n'a pas réglé l'échelle de l'écran sur { $scale } %. Elle est de { $now } %.
+# $number (Number): the monitor's number, $scale (Number): the scale asked for, $now (Number): the scale the monitor has, both in percent
+pc-displays-scale-not-changed = Le bureau n'a pas réglé l'échelle de l'écran { $number } sur { $scale } %. Elle est de { $now } %.
+# $number (Number): the monitor's number, $scale (Number): the scale asked for in percent; the one the monitor has could not be read
+pc-displays-scale-not-changed-now-unknown = Le bureau n'a pas réglé l'échelle de l'écran { $number } sur { $scale } %.
+# $number (Number): the monitor's number, $why (String): why it did not get its scale, whole sentences from the desktop
+pc-displays-scale-refused = Écran { $number } : { $why }
 
 ## src/displays/parts.rs
 

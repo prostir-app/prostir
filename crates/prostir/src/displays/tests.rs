@@ -344,8 +344,15 @@ fn refused(id: ScreenId, percent: u16, why: Option<&str>) -> Done {
         id,
         asked: 150,
         percent,
+        known: true,
         why: why.map(str::to_owned),
     }
+}
+
+/// What the headsets hear of a scale refused for monitor 1 for the reason `why`.
+fn for_monitor(why: &str) -> String {
+    let texts = [("number", 1.into()), ("why", why.into())];
+    crate::i18n::f("pc-displays-scale-refused", &texts)
 }
 
 /// The details of the problems in `outbox`, each about `id`.
@@ -374,7 +381,7 @@ fn a_refused_scale_is_said_once_and_the_real_one_taken() {
     assert!(matches!(news, DeskNews::Rescaled), "kept for next time");
     let spec = displays.screens[&id].kind.spec().unwrap();
     assert_eq!(spec.percent(), 125);
-    assert_eq!(problems(&outbox, id), ["Too large."]);
+    assert_eq!(problems(&outbox, id), [for_monitor("Too large.")]);
 }
 
 /// With no reason from the desktop, the text says what was asked for and what there is.
@@ -383,13 +390,31 @@ fn a_refused_scale_without_a_reason_has_a_text_of_its_own() {
     let (mut displays, id, outbox) = with_monitor(150);
     displays.desk_done(refused(id, 100, None), &mut || id);
     let said = problems(&outbox, id);
-    let numbers = [("scale", 150.into()), ("now", 100.into())];
+    let number = ("number", 1.into());
+    let numbers = [number.clone(), ("scale", 150.into()), ("now", 100.into())];
     let text = crate::i18n::f("pc-displays-scale-not-changed", &numbers);
     assert_eq!(said, [text]);
     assert!(
         said[0].contains("150") && said[0].contains("100"),
         "{said:?}"
     );
+}
+
+/// Where the desktop did not say what the monitor has either, the text claims no scale.
+#[test]
+fn a_scale_not_known_is_not_claimed() {
+    let (mut displays, id, outbox) = with_monitor(150);
+    let mut done = refused(id, 100, None);
+    if let Done::ScaleRefused { known, .. } = &mut done {
+        *known = false;
+    }
+    displays.desk_done(done, &mut || id);
+    assert_eq!(displays.screens[&id].kind.spec().unwrap().percent(), 100);
+    let said = problems(&outbox, id);
+    let asked = [("number", 1.into()), ("scale", 150.into())];
+    let text = crate::i18n::f("pc-displays-scale-not-changed-now-unknown", &asked);
+    assert_eq!(said, [text]);
+    assert!(!said[0].contains("100"), "{said:?}");
 }
 
 /// Another scale chosen before the refusal came stands: the worker gives it next.
@@ -399,7 +424,7 @@ fn a_scale_chosen_since_stands_when_the_one_before_is_refused() {
     displays.desk_done(refused(id, 100, Some("No.")), &mut || id);
     let spec = displays.screens[&id].kind.spec().unwrap();
     assert_eq!(spec.percent(), 200);
-    assert_eq!(problems(&outbox, id), ["No."]);
+    assert_eq!(problems(&outbox, id), [for_monitor("No.")]);
 }
 
 /// A headset that says where it looks (`caps::headset::GAZE`).
