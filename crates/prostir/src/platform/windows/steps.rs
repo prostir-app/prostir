@@ -163,8 +163,8 @@ pub fn change(calls: &mut impl Calls, to: u16) -> Result<(), Refused> {
     };
     let now = calls.real().map(Dpi::percent);
     match (why, now) {
-        // It came after all.
-        (Why::NoEffect, Some(now)) if now == to => Ok(()),
+        // It came after all, or the person gave it meanwhile.
+        (why, Some(now)) if now == to && why != Why::NoStep => Ok(()),
         (_, None) => Err(Refused {
             why: Why::Gone,
             to,
@@ -288,6 +288,8 @@ mod tests {
         Right,
         Nothing,
         Fails,
+        /// Fails, but the monitor has this step of the list.
+        FailsAt(i32),
         /// The monitor gets this step of the list, whatever was asked.
         Gives(i32),
         Removes,
@@ -351,6 +353,10 @@ mod tests {
                 }
                 Does::Nothing => {}
                 Does::Fails => return Err(INVALID_PARAMETER),
+                Does::FailsAt(to) => {
+                    self.now = to;
+                    return Err(INVALID_PARAMETER);
+                }
                 Does::Gives(to) => self.now = to,
                 Does::Removes => self.gone = true,
             }
@@ -519,6 +525,18 @@ mod tests {
         assert!(matches!(refused.why, Why::Failed { code, .. } if code == INVALID_PARAMETER));
         assert_eq!(refused.now, Some(100));
         assert_eq!(m.sets, [1], "there is nothing to put back");
+    }
+
+    /// "Not changed to 150 %, it is 150 %" would make no sense.
+    #[test]
+    fn a_scale_that_is_there_is_no_failure() {
+        let mut m = Monitor::new(125, 100, 200);
+        m.does = vec![Does::FailsAt(2)];
+        assert_eq!(change(&mut m, 150), Ok(()));
+        // Nor is one that is there only when the old one could not be put back.
+        let mut m = Monitor::new(125, 100, 200);
+        m.does = vec![Does::Nothing, Does::FailsAt(2)];
+        assert_eq!(change(&mut m, 150), Ok(()));
     }
 
     #[test]
