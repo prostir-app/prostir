@@ -18,13 +18,19 @@
 //!   neighbour first;
 //! - its offset along that side is measured on the output whose edge the offset runs
 //!   along, with that output's scale;
-//! - no two overlap. With different scales a closed ring of outputs cannot always keep
-//!   every contact: some are lost then, never the rule.
+//! - no two overlap. Sizes change by different factors, so an output's place may be
+//!   taken by another one: it then slides along the same side to the nearest room, and
+//!   where that side has none, moves straight away from it until there is.
+//!
+//! So an output stays on its side of at least one neighbour it had, and nearly always
+//! against it. The others it touched may be a step away or on another side: with
+//! different scales not every contact can be kept, and it takes no closed ring to lose
+//! one, only an output against two others. A plain row or column keeps them all.
 //!
 //! The same walk gives the pixels of a plan in logical pixels, which shifts it so that
 //! the primary is at (0, 0). Logical pixels are the coarser ones: a row of outputs
 //! taken to pixels and back is as it was, pixels taken to logical ones and back may be
-//! off by half a scale.
+//! off by half a scale; a layout in which an output had to move does not come back.
 
 /// The DPI of a scale of 100 % (`USER_DEFAULT_SCREEN_DPI`).
 const NORMAL: u32 = 96;
@@ -217,6 +223,22 @@ impl Rect {
     }
 }
 
+/// How well a place fits an output, the best first; between two of a kind the lower
+/// number is better.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    /// Where it was against its neighbour, by its offset there.
+    Exact(u32),
+    /// Slid along that side of the neighbour, by how far.
+    Slid(u32),
+    /// Pushed away from the neighbour on that side, against another output, by how far.
+    Pushed(u32),
+    /// At the corner of a neighbour it touched only there, by its offset.
+    Corner(u32),
+    /// Pushed away from that corner, by how far.
+    CornerPushed(u32),
+}
+
 /// The layout `from` again with other `sizes`, as the module says; `length` converts a
 /// length along the side of output `i`.
 fn lay_again(
@@ -230,9 +252,8 @@ fn lay_again(
         let (w, h) = sizes[i];
         Rect { x, y, w, h }
     };
-    // Output `b` beside the placed `a`, which is at `to` now.
-    let beside = |a: usize, to: Rect, b: usize| {
-        let touch = from[a].contact(from[b])?;
+    // Output `b` against the placed `a`, which is at `to` now, whatever is in the way.
+    let against = |a: usize, to: Rect, b: usize, touch: &Contact| {
         let (a_len, b_len, to_a, to_b) = match touch.side {
             Side::Left | Side::Right => (from[a].h, from[b].h, to.h, sizes[b].1),
             Side::Above | Side::Below => (from[a].w, from[b].w, to.w, sizes[b].0),
@@ -254,26 +275,29 @@ fn lay_again(
             Side::Below => (to.x.saturating_add(offset), to.bottom()),
             Side::Above => (to.x.saturating_add(offset), to.y.saturating_sub(sizes[b].1)),
         };
-        Some((touch, at(b, x, y)))
+        at(b, x, y)
     };
     if primary < from.len() {
         placed[primary] = Some(at(primary, 0, 0));
     }
     while let Some(first) = placed.iter().position(Option::is_none) {
-        let mut best: Option<((bool, u32, usize, usize), Rect)> = None;
+        let taken: Vec<Rect> = placed.iter().copied().flatten().collect();
+        let mut best: Option<((Fit, usize, usize), Rect)> = None;
         for b in (0..from.len()).filter(|&b| placed[b].is_none()) {
             for (a, to) in placed.iter().enumerate() {
                 let Some(to) = *to else { continue };
-                let (rank, rect) = if from[a] == from[b] && sizes[a] == sizes[b] {
+                let (fit, rect) = if from[a] == from[b] && sizes[a] == sizes[b] {
                     // The same picture on two monitors.
-                    ((false, 0, a, b), to)
-                } else if let Some((touch, rect)) = beside(a, to, b)
-                    && !placed.iter().flatten().any(|p| p.overlaps(rect))
-                {
-                    ((touch.corner, touch.offset.unsigned_abs(), a, b), rect)
+                    (Fit::Exact(0), to)
+                } else if let Some(touch) = from[a].contact(from[b]) {
+                    let Some(found) = room(against(a, to, b, &touch), to, &touch, &taken) else {
+                        continue;
+                    };
+                    found
                 } else {
                     continue;
                 };
+                let rank = (fit, a, b);
                 if best.as_ref().is_none_or(|(least, _)| rank < *least) {
                     best = Some((rank, rect));
                 }
@@ -281,16 +305,101 @@ fn lay_again(
         }
         let (b, rect) = best.map_or_else(
             || {
-                // It touches none, or has no room where it did: right of them all.
-                let last = placed.iter().flatten().max_by_key(|p| p.right());
+                // It touches none of them: right of them all.
+                let last = taken.iter().max_by_key(|p| p.right());
                 let (x, y) = last.map_or((0, 0), |p| (p.right(), p.y));
                 (first, at(first, x, y))
             },
-            |((.., b), rect)| (b, rect),
+            |((_, _, b), rect)| (b, rect),
         );
         placed[b] = Some(rect);
     }
     placed.into_iter().flatten().collect()
+}
+
+/// The free place nearest to `wanted` on the same side of the neighbour at `to`, with
+/// the outputs of `taken` in the way.
+fn room(wanted: Rect, to: Rect, touch: &Contact, taken: &[Rect]) -> Option<(Fit, Rect)> {
+    let free = |r: &Rect| !taken.iter().any(|p| p.overlaps(*r));
+    let offset = touch.offset.unsigned_abs();
+    if free(&wanted) {
+        let fit = if touch.corner {
+            Fit::Corner(offset)
+        } else {
+            Fit::Exact(offset)
+        };
+        return Some((fit, wanted));
+    }
+    let beside = matches!(touch.side, Side::Left | Side::Right);
+    let far = |r: &Rect| {
+        r.x.abs_diff(wanted.x)
+            .saturating_add(r.y.abs_diff(wanted.y))
+    };
+    if !touch.corner {
+        // Against the start or the end of what is in the way, still along the edge.
+        let slid = taken
+            .iter()
+            .flat_map(|p| {
+                let (before, after) = if beside {
+                    (p.y.saturating_sub(wanted.h), p.bottom())
+                } else {
+                    (p.x.saturating_sub(wanted.w), p.right())
+                };
+                [before, after].map(|start| {
+                    if beside {
+                        Rect { y: start, ..wanted }
+                    } else {
+                        Rect { x: start, ..wanted }
+                    }
+                })
+            })
+            .filter(|r| {
+                if beside {
+                    r.y < to.bottom() && to.y < r.bottom()
+                } else {
+                    r.x < to.right() && to.x < r.right()
+                }
+            })
+            .filter(free)
+            .min_by_key(far);
+        if let Some(r) = slid {
+            return Some((Fit::Slid(far(&r)), r));
+        }
+    }
+    let pushed = taken
+        .iter()
+        .map(|p| match touch.side {
+            Side::Right => Rect {
+                x: p.right(),
+                ..wanted
+            },
+            Side::Left => Rect {
+                x: p.x.saturating_sub(wanted.w),
+                ..wanted
+            },
+            Side::Below => Rect {
+                y: p.bottom(),
+                ..wanted
+            },
+            Side::Above => Rect {
+                y: p.y.saturating_sub(wanted.h),
+                ..wanted
+            },
+        })
+        .filter(|r| match touch.side {
+            Side::Right => r.x > wanted.x,
+            Side::Left => r.x < wanted.x,
+            Side::Below => r.y > wanted.y,
+            Side::Above => r.y < wanted.y,
+        })
+        .filter(free)
+        .min_by_key(far)?;
+    let fit = if touch.corner {
+        Fit::CornerPushed(far(&pushed))
+    } else {
+        Fit::Pushed(far(&pushed))
+    };
+    Some((fit, pushed))
 }
 
 #[cfg(test)]
@@ -484,6 +593,41 @@ mod tests {
         );
     }
 
+    /// Its exact place taken, an output slides along the side it is on: right of the
+    /// upper monitor still, only higher, and not beside the primary it never touched.
+    #[test]
+    fn an_output_slides_along_its_side_to_where_there_is_room() {
+        let outputs = [
+            output(0, 0, 3840, 2160, 150),
+            output(0, -2160, 3840, 2160, 200),
+            output(3840, -2160, 2560, 1440, 100),
+        ];
+        assert_eq!(
+            to_logical(&outputs, 0),
+            [
+                rect(0, 0, 2560, 1440),
+                rect(0, -1080, 1920, 1080),
+                rect(1920, -1440, 2560, 1440),
+            ]
+        );
+        // The last one stays left of the primary and under the monitor above it.
+        let outputs = [
+            output(0, 0, 3840, 2160, 200),
+            output(3840, 0, 1920, 1080, 125),
+            output(-2560, 0, 2560, 1440, 150),
+            output(-1920, 1440, 1920, 1080, 100),
+        ];
+        assert_eq!(
+            to_logical(&outputs, 0),
+            [
+                rect(0, 0, 1920, 1080),
+                rect(1920, 0, 1536, 864),
+                rect(-1707, 0, 1707, 960),
+                rect(-1920, 960, 1920, 1080),
+            ]
+        );
+    }
+
     /// A plan is given with its own origin: the primary goes to (0, 0) all the same,
     /// and the others with it, to negative places too.
     #[test]
@@ -628,6 +772,71 @@ mod tests {
                 assert_eq!((p.w, p.h), (o.px.w, o.px.h));
             }
         }
+    }
+
+    /// Whether `b` is on a side of `a` along an edge, and which: right, left, below,
+    /// above.
+    fn edges(a: Rect, b: Rect) -> [bool; 4] {
+        let rows = a.y < b.y + b.h && b.y < a.y + a.h;
+        let columns = a.x < b.x + b.w && b.x < a.x + a.w;
+        [
+            rows && b.x == a.x + a.w,
+            rows && b.x + b.w == a.x,
+            columns && b.y == a.y + a.h,
+            columns && b.y + b.h == a.y,
+        ]
+    }
+
+    /// Whether `b` is wholly on each of those sides of `a`, touching it or not.
+    fn sides(a: Rect, b: Rect) -> [bool; 4] {
+        [
+            b.x >= a.x + a.w,
+            b.x + b.w <= a.x,
+            b.y >= a.y + a.h,
+            b.y + b.h <= a.y,
+        ]
+    }
+
+    /// How many outputs of the layout `from` had a neighbour, and how many of them touch
+    /// none of theirs in the layout `to`. Each must be on its side of one of them.
+    fn lost(from: &[Rect], to: &[Rect]) -> (u32, u32) {
+        let (mut all, mut apart) = (0, 0);
+        for b in 0..from.len() {
+            // For each side of a neighbour it was on: on it still, and touching it.
+            let mut kept = Vec::new();
+            for a in (0..from.len()).filter(|&a| a != b) {
+                let (on, touches) = (sides(to[a], to[b]), edges(to[a], to[b]));
+                let was = edges(from[a], from[b]);
+                kept.extend((0..4).filter(|&s| was[s]).map(|s| (on[s], touches[s])));
+            }
+            if kept.is_empty() {
+                continue;
+            }
+            assert!(kept.iter().any(|(on, _)| *on), "{b} of {from:?} in {to:?}");
+            all += 1;
+            apart += u32::from(!kept.iter().any(|(_, touches)| *touches));
+        }
+        (all, apart)
+    }
+
+    /// Both ways every output keeps its side of a monitor it was against, and nearly
+    /// every one still touches it there.
+    #[test]
+    fn outputs_keep_their_sides_and_neighbours() {
+        let mut numbers = Numbers(5);
+        let (mut all, mut apart) = (0, 0);
+        for _ in 0..5000 {
+            let outputs = numbers.desktop(&PERCENTS);
+            let primary = numbers.below(outputs.len() as i32) as usize;
+            let px: Vec<Rect> = outputs.iter().map(|o| o.px).collect();
+            let logical = to_logical(&outputs, primary);
+            let back = to_pixels(&plan(&outputs, &logical), primary);
+            for (had, lost) in [lost(&px, &logical), lost(&logical, &back)] {
+                all += had;
+                apart += lost;
+            }
+        }
+        assert!(apart * 100 < all, "{apart} of {all} touch no old neighbour");
     }
 
     /// With every scale at 100 % only the shift is left, whatever the shape.
