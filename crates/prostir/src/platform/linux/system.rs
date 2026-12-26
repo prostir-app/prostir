@@ -306,11 +306,16 @@ pub fn local_addresses() -> Vec<Ipv4Addr> {
         // SAFETY: a non-null address the list owns.
         let inet = !addr.is_null() && i32::from(unsafe { (*addr).sa_family }) == libc::AF_INET;
         if up && !virtual_ && inet {
-            // SAFETY: an AF_INET address is a `sockaddr_in`.
-            let sin = unsafe { &*addr.cast::<libc::sockaddr_in>() };
-            let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
-            if !ip.is_loopback() && !ip.is_link_local() && !out.contains(&ip) {
-                out.push(ip);
+            let sin_ptr = addr.cast::<libc::sockaddr_in>();
+            let aligned = (sin_ptr as usize) % std::mem::align_of::<libc::sockaddr_in>() == 0;
+            if aligned {
+                // SAFETY: `addr` is non-null, AF_INET, and aligned for `sockaddr_in`.
+                // `read_unaligned` avoids creating a potentially invalid reference.
+                let sin = unsafe { std::ptr::read_unaligned(sin_ptr) };
+                let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                if !ip.is_loopback() && !ip.is_link_local() && !out.contains(&ip) {
+                    out.push(ip);
+                }
             }
         }
         cur = ifa.ifa_next;
