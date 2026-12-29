@@ -1989,8 +1989,9 @@ end), never because a `Displays` left its display out: that list may be older th
   MAY use it to order frames and for latency figures, and MUST NOT take it as
   wall-clock time.
 - Keyframes come mostly on request (at session start, after loss, after
-  `RequestKeyframe`); otherwise the encoders put at most 600 frames between two
-  keyframes (implementation-defined).
+  `RequestKeyframe`). Some encoders also add one of their own now and then
+  (implementation-defined), with no guaranteed interval; a reader that needs a
+  keyframe asks with `RequestKeyframe`.
 
 ### Feedback from the headset
 
