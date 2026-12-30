@@ -82,7 +82,7 @@ pc-ctl-display-state = { $state ->
    *[other] { "" }
 }{ $shown ->
     [yes] , visible
-    [no] , oculto
+    [no] , oculta
    *[none] { "" }
 }{ $primary ->
     [yes] , principal
@@ -228,7 +228,7 @@ pc-tray-headset-battery = Batería del visor: { $percent } %
 pc-tray-headset-battery-charging = Batería del visor: { $percent } %, cargando
 pc-tray-bring-the-monitors-in-front = Traer los monitores al frente
 pc-tray-no-limits = Sin límites
-pc-tray-video-quality = Calidad de vídeo
+pc-tray-video-quality = Calidad de video
 pc-tray-sharper-text-about-2-ms-more = Texto más nítido (unos 2 ms más)
 pc-tray-count-this-pc-among-users = Contar este PC entre los usuarios
 pc-tray-start-with-the-system = Iniciar con el sistema
@@ -293,7 +293,7 @@ pc-windows-no-microphone-yet = El micrófono del visor aún no llega a Windows
 
 ## src/platform/windows/lock.rs
 
-pc-windows-the-lock-is-not-this-users = Otro programa ocupa el nombre del bloqueo de Prostir, así que Prostir no puede iniciarse. Cierra ese programa o reinicia el PC.
+pc-windows-the-lock-is-not-this-users = Otro programa ocupa el nombre del bloqueo de Prostir, así que Prostir no puede iniciarse. Cerrar ese programa o reiniciar el PC.
 
 ## src/platform/windows/sockets.rs
 
@@ -465,7 +465,7 @@ pc-displays-scale-refused = Monitor { $number }: { $why }
 ## src/displays/parts.rs
 
 # $n (Number): how many it takes
-pc-displays-parts-more-streams-than-the-headset-takes = más flujos de los que admite el visor ({ $n })
+pc-displays-parts-more-streams-than-the-headset-takes = más transmisiones de las que admite el visor ({ $n })
 
 ## src/displays/sound.rs
 
@@ -497,7 +497,7 @@ pc-encoder-note = { $encoder }{ $cpu ->
 
 ## src/encoder/probe.rs
 
-pc-encoder-probe-no-video-encoder-on-the-pc = No hay ningún codificador de vídeo en el PC. Intel o AMD: instalar el plugin VA de GStreamer (gst-plugin-va o gst-plugins-bad) y un controlador VA. NVIDIA: el controlador de NVIDIA y nvcodec de gst-plugins-bad. Cualquier gráfica: gst-plugins-ugly (x264, codificación en la CPU).
+pc-encoder-probe-no-video-encoder-on-the-pc = No hay ningún codificador de video en el PC. Intel o AMD: instalar el plugin VA de GStreamer (gst-plugin-va o gst-plugins-bad) y un controlador VA. NVIDIA: el controlador de NVIDIA y nvcodec de gst-plugins-bad. Cualquier gráfica: gst-plugins-ugly (x264, codificación en la CPU).
 
 ## src/worker/run/encoders.rs
 
@@ -523,7 +523,7 @@ pc-worker-run-encoders-kept = se mantuvo { $used }: { $asked } no arrancó
 
 pc-worker-run-outputs-its-output-on-the-desktop-is = su salida en el escritorio ya no existe
 # $number (Number): the monitor's number
-pc-worker-run-outputs-a-screen-sharing-program-changed-the = Un programa para compartir pantalla cambió el tamaño del monitor { $number }. Ya se restauró, pero lo compartido puede saltar. Para evitarlo, comparte una ventana en lugar del monitor.
+pc-worker-run-outputs-a-screen-sharing-program-changed-the = Un programa para compartir pantalla cambió el tamaño del monitor { $number }. Ya se restauró, pero lo compartido puede saltar. Para evitarlo, compartir una ventana en lugar del monitor.
 pc-worker-run-outputs-screen-sharing = Compartir pantalla
 
 ## src/worker/run/tests.rs
@@ -595,7 +595,7 @@ window-ov-retry = Reintentar
 window-ov-open-monitors = Ir a monitores
 window-ov-no-headsets-title = Emparejar el primer visor
 window-ov-no-headsets-body = Este PC aún no conoce ningún visor. Una guía de cuatro pasos explica cómo hacerlo.
-window-ov-no-headsets-go = Empezar primeros pasos
+window-ov-no-headsets-go = Abrir primeros pasos
 window-ov-pair-new = Emparejar un visor nuevo
 window-ov-problems = Requiere atención
 window-ov-monitors = Monitores en el visor
@@ -625,12 +625,12 @@ window-count-ask-privacy-url = https://prostir.ishawyha.dev/privacy.html#countin
 
 window-state-streaming = Transmitiendo
 window-state-starting = Iniciando
-window-state-failed = No añadido
-window-state-absent = No conectado
+window-state-failed = No se añadió
+window-state-absent = Sin conexión
 window-state-paused = En pausa
 window-state-kept = Esperando al visor
 window-state-shown = Visible en el visor
-window-state-hidden = Oculto
+window-state-hidden = Oculta
 
 ## Valores cortos
 
@@ -662,7 +662,7 @@ window-nr-no-bus = No hay bus de sesión D-Bus, así que esta ventana no puede c
 
 window-mon-title = Monitores
 window-mon-sub = Como los ve el escritorio del PC: el ratón pasa de un monitor a otro donde se tocan.
-window-mon-sub-around = Cómo se disponen los monitores alrededor en el visor. El visor coloca cada uno al alcance de la mano.
+window-mon-sub-around = Cómo se disponen los monitores a mi alrededor en el visor. El visor coloca cada uno al alcance de la mano.
 window-mon-flat = Plano
 window-mon-arc = Alrededor
 window-mon-hint-flat = Arrastrar un monitor, o seleccionarlo y moverlo con las teclas de flecha. Se pega a su vecino.
@@ -722,7 +722,7 @@ window-mon-remove = Quitar monitor
 window-mon-remove-named = Quitar { $name }
 window-mon-in-headset = En el visor
 window-mon-shown = Visible
-window-mon-hidden = Oculto
+window-mon-hidden = Oculta
 window-mon-laptop = Pantalla del portátil
 window-mon-pc-screen = Pantalla del PC
 window-mon-add = Añadir monitor
@@ -730,7 +730,7 @@ window-mon-add-desc = Un monitor nuevo aparece junto a los demás.
 window-mon-placing = { $name }: colocándose…
 window-mon-add-full = Se ha alcanzado el límite. Monitores en el visor: { $max }.
 window-mon-add-offline = El monitor aparece en el visor cuando este se conecta.
-window-mon-failed = No añadido: { $reason }
+window-mon-failed = No se añadió: { $reason }
 window-mon-kept = Esperando al visor
 window-mon-kept-desc = Guardados para el próximo visor: aparecen cuando se conecta.
 
@@ -785,7 +785,7 @@ window-hs-profiles-note = El nombre se muestra en el menú del visor. Un nombre 
 
 window-pair-title = Emparejamiento abierto
 window-pair-left = Quedan { $time }
-window-pair-wait = Abrir Prostir en el visor nuevo cerca de este PC. El visor encuentra el PC y muestra un código o lo pide desde aquí.
+window-pair-wait = Abrir Prostir en el visor nuevo cerca de este PC. El visor encuentra el PC y muestra un código o pide el que se muestra aquí.
 window-pair-waiting = Esperando al visor nuevo
 window-pair-type = { $name } muestra un código. Escribirlo aquí:
 window-pair-pc-code = Escribir este código en el visor:
@@ -953,7 +953,7 @@ headset-battery-charging = { $percent } % · cargando
 
 headset-welcome-title = Prostir muestra los monitores del PC
 # $site (String): Prostir's site, where the PCs it runs on are listed
-headset-welcome-pc-app = Qué PC son compatibles: { $site }
+headset-welcome-pc-app = Qué PC funcionan: { $site }
 headset-welcome-install = Instalar Prostir en el PC
 headset-welcome-start = Iniciarlo
 headset-welcome-start-note = El icono de Prostir aparece en la bandeja.
@@ -1024,7 +1024,7 @@ headset-intro-move-text = Mantener el botón de agarre y apuntar. Con las manos:
 headset-intro-mouse = Ratón con la mano
 headset-intro-mouse-text = Palma de canto, como al sujetar una taza: la mano controla el ratón. Palma abajo: la mano descansa, sin rayo.
 headset-intro-line-up = Alinear
-headset-intro-line-up-text = El botón A cierra las juntas entre monitores. Uno soltado junto a otro se pega a él.
+headset-intro-line-up-text = El botón A cierra los espacios entre monitores. Uno soltado junto a otro se pega a él.
 headset-intro-finger = Con un dedo
 headset-intro-finger-text = Con las manos a la vista, basta tocar el menú como una tableta.
 headset-intro-off = Visor quitado
@@ -1083,7 +1083,7 @@ headset-pc-input-off = El control del ratón está desactivado en el PC. Activar
 headset-page-of = Página { $page } de { $pages }
 headset-scale = Escala
 headset-scale-auto = Auto
-headset-monitors-line-up = Alinear: cerrar las juntas (botón A)
+headset-monitors-line-up = Alinear: cerrar los espacios (botón A)
 headset-add-monitor = Añadir monitor
 # $count (Number): how many monitors the PC makes at most
 headset-monitors-at-most =
@@ -1100,7 +1100,7 @@ headset-curve = Curvatura
 headset-curve-flat = Plana
 headset-curve-gentle = Suave
 headset-curve-strong = Fuerte
-headset-curve-custom = Personal
+headset-curve-custom = Personalizada
 headset-follow-head = Seguir mi cabeza
 headset-magnet = Pegarse entre sí
 headset-drag = Arrastrar
@@ -1116,7 +1116,7 @@ headset-profile-replace = ¿Reemplazar?
 headset-profile-new = Perfil nuevo
 headset-profile-save-here = Guardar aquí
 headset-profile-delete-confirm = Pulsar de nuevo para borrar
-headset-profiles-none = Disponer los monitores y pulsar "Perfil nuevo": la disposición se guarda, a una pulsación de distancia.
+headset-profiles-none = Disponer los monitores y pulsar "Perfil nuevo": la disposición se guarda, y se recupera con una sola pulsación.
 # $count (Number): how many profiles there can be
 headset-profiles-at-most =
     { $count ->
@@ -1157,8 +1157,8 @@ headset-sky-space = Espacio
 headset-sky-aurora = Aurora
 headset-focus-dim-others = Atenuar los demás
 headset-focus-note = Los monitores sin el ratón se oscurecen.
-headset-keyboard-window-note = Muestra el escritorio real. Colocarla sobre el teclado.
-headset-keyboard-window-note-tracked = Muestra el escritorio real. Se mueve con el teclado mientras el visor lo ve.
+headset-keyboard-window-note = Muestra la mesa real. Colocarla sobre el teclado.
+headset-keyboard-window-note-tracked = Muestra la mesa real. Se mueve con el teclado mientras el visor lo ve.
 headset-keyboard-window-follows = Está sobre el teclado y se mueve con él.
 headset-rest = Recordatorios de descanso
 headset-rest-every-20 = Cada 20 min
@@ -1185,14 +1185,14 @@ headset-palm-menu-right = Mano derecha
 headset-display-rate = Frecuencia de pantalla del visor
 headset-display-rate-normal = { $hz } Hz
 headset-display-rate-saver = { $hz } Hz, más autonomía
-headset-display-rate-note = El vídeo va a 60 fotogramas por segundo, así que { $hz } Hz lo conserva entero.
+headset-display-rate-note = El video va a 60 fotogramas por segundo, así que { $hz } Hz lo conserva entero.
 headset-display-rate-now = La pantalla muestra ahora { $hz } Hz.
 headset-menu-button = Botón redondo del menú junto al monitor
 
 ## Ajustes: sonido
 
 headset-sound-plays = El sonido del PC suena
-headset-sound-apps-hear = Las apps del PC oyen
+headset-sound-apps-hear = Las apps del PC reciben
 headset-sound-mic-headset = El micrófono del visor
 headset-sound-mic-pc = El micrófono del PC
 headset-sound-mic-denied-1 = Prostir no puede usar el micrófono. Permitirlo en los
@@ -1201,7 +1201,7 @@ headset-sound-ask-again = Preguntar de nuevo
 headset-sound-from-screen = Sonido desde la pantalla
 headset-sound-from-screen-note = El sonido sale del monitor con la ventana que lo reproduce.
 headset-sound-about-1 = Mientras el visor está conectado, el sonido del PC suena en él
-headset-sound-about-2 = y las apps del PC oyen el micrófono del visor.
+headset-sound-about-2 = y las apps del PC reciben el micrófono del visor.
 headset-sound-about-3 = El micrófono se activa solo mientras una app graba.
 headset-sound-about-4 = Al quitarse el visor, ambos vuelven al PC.
 
@@ -1222,7 +1222,7 @@ headset-date-like-menu = Como el menú
 ## Ajustes: el PC
 
 headset-pc-not-connected = Disponible mientras hay un PC conectado.
-headset-pc-quality = Calidad de vídeo
+headset-pc-quality = Calidad de video
 headset-pc-quality-economy = Económica
 headset-pc-quality-normal = Normal
 headset-pc-quality-high = Alta
@@ -1281,7 +1281,7 @@ headset-error-send = No se pudo enviar al PC: { $error }
 headset-error-not-connected = Sin conexión con un PC
 # $name (String): the display's name; $size (String): its size, 5120×1440;
 # $codec (String): H264 or H265
-headset-error-too-big = { $name }: { $size } ({ $codec }) es demasiado grande para que este visor lo muestre
+headset-error-too-big = { $name }: { $size } ({ $codec }) es demasiado grande para mostrarse en este visor
 # $error (String): what went wrong, as the system says it
 headset-error-cameras = Cámaras no disponibles: { $error }
 headset-error-cameras-lost = Las cámaras dejaron de funcionar: "Habitación" y "Atenuado" vuelven cuando la aplicación se inicie de nuevo.
@@ -1302,7 +1302,7 @@ headset-video-no-decoder = este visor no tiene decodificador { $codec }
 # $codec (String): H.264 or H.265; $size (String): the picture's size, 7680 × 2160
 headset-video-bad-size = este visor no decodifica { $codec } a { $size }
 headset-video-no-surface = el visor no pudo mostrar esta imagen
-headset-video-stopped = el decodificador de vídeo se detuvo
+headset-video-stopped = el decodificador de video se detuvo
 headset-video-undecodable = el visor no pudo decodificar esta imagen
 # $reason (String): why, one of the lines above
 headset-video-not-shown = No se muestra: { $reason }
@@ -1340,20 +1340,20 @@ headset-note-display-hidden = La pantalla del PC está oculta
 headset-note-scale = Escala cambiada
 headset-note-scale-auto = La escala sigue el tamaño del monitor
 headset-note-no-limits-on = Se permiten más monitores y pantallas
-headset-note-no-limits-off = Límites recomendados de nuevo
+headset-note-no-limits-off = Límites recomendados activados de nuevo
 headset-note-sound-headset = El sonido del PC suena en el visor
 headset-note-sound-pc = El sonido del PC suena en el PC
-headset-note-encoding = Ajustes de vídeo aplicados
+headset-note-encoding = Ajustes de video aplicados
 headset-note-window-detached = Ventana separada
 headset-note-window-here = Ventana movida aquí
 headset-note-layout = Monitores redistribuidos
-headset-note-lined-up = Juntas cerradas
+headset-note-lined-up = Espacios cerrados
 headset-note-in-front = Todo está delante
 headset-note-reset = Los monitores están como los coloca la distribución
 headset-note-locked = La disposición está bloqueada. Para mover monitores, en el menú: Arrastrar, Un monitor
 headset-note-keyboard-untracked = El visor no sigue el teclado: la ventana se queda donde se colocó.
-headset-note-mic-headset = Las apps del PC oyen el micrófono del visor
-headset-note-mic-pc = Las apps del PC oyen el micrófono del PC
+headset-note-mic-headset = Las apps del PC reciben el micrófono del visor
+headset-note-mic-pc = Las apps del PC reciben el micrófono del PC
 headset-note-mic-ask = El sistema pedirá acceso al micrófono
 headset-note-mic-allowed = Acceso al micrófono permitido
 headset-note-mic-denied = Sin acceso al micrófono
